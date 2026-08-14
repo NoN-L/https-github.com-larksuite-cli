@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/larksuite/cli/errs"
 	"github.com/larksuite/cli/internal/cmdutil"
@@ -1346,6 +1348,11 @@ func TestCalendarShortcuts_RequireLoginUnlessExplicitBot(t *testing.T) {
 			shortcut: CalendarSuggestion,
 			args:     []string{"+suggestion", "--start", "2025-03-21", "--end", "2025-03-21"},
 		},
+		{
+			name:     "list-attendees",
+			shortcut: CalendarListAttendees,
+			args:     []string{"+list-attendees", "--event-id", "evt_1"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -1821,14 +1828,19 @@ func TestFreebusy_Success(t *testing.T) {
 	f, stdout, _, reg := cmdutil.TestFactory(t, defaultConfig())
 	reg.Register(&httpmock.Stub{
 		Method: "POST",
-		URL:    "/open-apis/calendar/v4/freebusy/list",
+		URL:    "/open-apis/calendar/v4/freebusy/batch",
 		Body: map[string]interface{}{
 			"code": 0, "msg": "ok",
 			"data": map[string]interface{}{
-				"freebusy_list": []interface{}{
+				"freebusy_lists": []interface{}{
 					map[string]interface{}{
-						"start_time": "2025-03-21T10:00:00+08:00",
-						"end_time":   "2025-03-21T11:00:00+08:00",
+						"user_id": "ou_someone",
+						"freebusy_items": []interface{}{
+							map[string]interface{}{
+								"start_time": "2025-03-21T10:00:00+08:00",
+								"end_time":   "2025-03-21T11:00:00+08:00",
+							},
+						},
 					},
 				},
 			},
@@ -1873,7 +1885,7 @@ func TestFreebusy_APIError(t *testing.T) {
 	f, _, _, reg := cmdutil.TestFactory(t, defaultConfig())
 	reg.Register(&httpmock.Stub{
 		Method: "POST",
-		URL:    "/open-apis/calendar/v4/freebusy/list",
+		URL:    "/open-apis/calendar/v4/freebusy/batch",
 		Body: map[string]interface{}{
 			"code": 190001,
 			"msg":  "permission denied",
@@ -1898,7 +1910,7 @@ func TestFreebusy_InvalidParamsWithDetail(t *testing.T) {
 
 	reg.Register(&httpmock.Stub{
 		Method: "POST",
-		URL:    "/open-apis/calendar/v4/freebusy/list",
+		URL:    "/open-apis/calendar/v4/freebusy/batch",
 		Body: map[string]interface{}{
 			"code": codeInvalidParamsWithDetail,
 			"msg":  "invalid params",
@@ -2596,17 +2608,17 @@ func TestResolveStartEnd_ExplicitValues(t *testing.T) {
 // Shortcuts() registration test
 // ---------------------------------------------------------------------------
 
-func TestShortcuts_Returns12(t *testing.T) {
+func TestShortcuts_Returns14(t *testing.T) {
 	shortcuts := Shortcuts()
-	if len(shortcuts) != 12 {
-		t.Fatalf("expected 12 shortcuts, got %d", len(shortcuts))
+	if len(shortcuts) != 14 {
+		t.Fatalf("expected 14 shortcuts, got %d", len(shortcuts))
 	}
 
 	names := map[string]bool{}
 	for _, s := range shortcuts {
 		names[s.Command] = true
 	}
-	for _, want := range []string{"+agenda", "+create", "+update", "+freebusy", "+room-find", "+rsvp", "+suggestion", "+get", "+transfer", "+join-event"} {
+	for _, want := range []string{"+agenda", "+create", "+update", "+delete", "+freebusy", "+room-find", "+rsvp", "+suggestion", "+get", "+transfer", "+join-event", "+list-attendees"} {
 		if !names[want] {
 			t.Errorf("missing shortcut %s", want)
 		}
@@ -3544,12 +3556,12 @@ func TestGet_UnifiesDescriptionRich(t *testing.T) {
 		f, stdout, _, reg := cmdutil.TestFactory(t, defaultConfig())
 		reg.Register(&httpmock.Stub{
 			Method: "GET",
-			URL:    "/open-apis/calendar/v4/calendars/cal_test123/events/evt_rich",
+			URL:    "/open-apis/calendar/v4/calendars/cal_test123/events/evt_rich_0",
 			Body: map[string]interface{}{
 				"code": 0, "msg": "success",
 				"data": map[string]interface{}{
 					"event": map[string]interface{}{
-						"event_id":         "evt_rich",
+						"event_id":         "evt_rich_0",
 						"summary":          "Rich",
 						"description":      "[表格]",
 						"description_rich": "| a | b |\n| --- | --- |\n| c | d |",
@@ -3559,7 +3571,7 @@ func TestGet_UnifiesDescriptionRich(t *testing.T) {
 				},
 			},
 		})
-		if err := mountAndRun(t, CalendarGet, []string{"+get", "--calendar-id", "cal_test123", "--event-id", "evt_rich", "--as", "bot"}, f, stdout); err != nil {
+		if err := mountAndRun(t, CalendarGet, []string{"+get", "--calendar-id", "cal_test123", "--event-id", "evt_rich_0", "--as", "bot"}, f, stdout); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		out := stdout.String()
@@ -3576,12 +3588,12 @@ func TestGet_UnifiesDescriptionRich(t *testing.T) {
 		f, stdout, _, reg := cmdutil.TestFactory(t, defaultConfig())
 		reg.Register(&httpmock.Stub{
 			Method: "GET",
-			URL:    "/open-apis/calendar/v4/calendars/cal_test123/events/evt_plain",
+			URL:    "/open-apis/calendar/v4/calendars/cal_test123/events/evt_plain_0",
 			Body: map[string]interface{}{
 				"code": 0, "msg": "success",
 				"data": map[string]interface{}{
 					"event": map[string]interface{}{
-						"event_id":    "evt_plain",
+						"event_id":    "evt_plain_0",
 						"summary":     "Plain",
 						"description": "just text",
 						"start_time":  map[string]interface{}{"timestamp": "1742515200", "timezone": "Asia/Shanghai"},
@@ -3590,7 +3602,7 @@ func TestGet_UnifiesDescriptionRich(t *testing.T) {
 				},
 			},
 		})
-		if err := mountAndRun(t, CalendarGet, []string{"+get", "--calendar-id", "cal_test123", "--event-id", "evt_plain", "--as", "bot"}, f, stdout); err != nil {
+		if err := mountAndRun(t, CalendarGet, []string{"+get", "--calendar-id", "cal_test123", "--event-id", "evt_plain_0", "--as", "bot"}, f, stdout); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		out := stdout.String()
@@ -3702,7 +3714,7 @@ func TestGet_MissingEventField_TypedInternal(t *testing.T) {
 
 	reg.Register(&httpmock.Stub{
 		Method: "GET",
-		URL:    "/open-apis/calendar/v4/calendars/cal_test123/events/evt_404",
+		URL:    "/open-apis/calendar/v4/calendars/cal_test123/events/evt_404_0",
 		Body: map[string]interface{}{
 			"code": 0, "msg": "success",
 			"data": map[string]interface{}{},
@@ -3712,7 +3724,7 @@ func TestGet_MissingEventField_TypedInternal(t *testing.T) {
 	err := mountAndRun(t, CalendarGet, []string{
 		"+get",
 		"--calendar-id", "cal_test123",
-		"--event-id", "evt_404",
+		"--event-id", "evt_404_0",
 		"--as", "bot",
 	}, f, nil)
 	if err == nil {
@@ -3724,6 +3736,75 @@ func TestGet_MissingEventField_TypedInternal(t *testing.T) {
 	}
 	if ie.Subtype != errs.SubtypeInvalidResponse {
 		t.Errorf("subtype=%q, want invalid_response", ie.Subtype)
+	}
+}
+
+// A recurring instance id ({uid}_{originalTime > 0}) is not stored on its own
+// until it is edited. When the direct GET returns 193001, +get transparently
+// falls back to the master and returns a synthetic snapshot: the master's
+// fields (summary, description, rrule, ...) with the instance's original
+// start/end so the output still describes the instance the caller asked about.
+func TestGet_UnmaterialisedInstance_FallsBackToMaster(t *testing.T) {
+	f, stdout, _, reg := cmdutil.TestFactory(t, defaultConfig())
+
+	// Instance start = master start + 7 * 86400 (one week after the master).
+	const masterStart int64 = 1742515200
+	const masterEnd int64 = 1742518800
+	const instanceOriginalTime int64 = masterStart + 7*86400
+
+	// Direct GET on the instance id -> 193001 not found.
+	reg.Register(&httpmock.Stub{
+		Method: "GET",
+		URL:    "/open-apis/calendar/v4/calendars/cal_test123/events/evt_series_" + strconv.FormatInt(instanceOriginalTime, 10),
+		Body: map[string]interface{}{
+			"code": 193001, "msg": "event not found",
+			"data": map[string]interface{}{},
+		},
+	})
+	// Fallback GET on master returns the recurring series.
+	reg.Register(&httpmock.Stub{
+		Method: "GET",
+		URL:    "/open-apis/calendar/v4/calendars/cal_test123/events/evt_series_0",
+		Body: map[string]interface{}{
+			"code": 0, "msg": "success",
+			"data": map[string]interface{}{
+				"event": map[string]interface{}{
+					"event_id":   "evt_series_0",
+					"summary":    "Weekly Sync",
+					"recurrence": "FREQ=WEEKLY;INTERVAL=1",
+					"start_time": map[string]interface{}{"timestamp": strconv.FormatInt(masterStart, 10), "timezone": "Asia/Shanghai"},
+					"end_time":   map[string]interface{}{"timestamp": strconv.FormatInt(masterEnd, 10), "timezone": "Asia/Shanghai"},
+				},
+			},
+		},
+	})
+
+	err := mountAndRun(t, CalendarGet, []string{
+		"+get",
+		"--calendar-id", "cal_test123",
+		"--event-id", "evt_series_" + strconv.FormatInt(instanceOriginalTime, 10),
+		"--as", "bot",
+	}, f, stdout)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out := stdout.String()
+	// The instance id is echoed (not the master id).
+	if !strings.Contains(out, "\"event_id\": \"evt_series_"+strconv.FormatInt(instanceOriginalTime, 10)+"\"") {
+		t.Errorf("expected instance event_id in output, got: %s", out)
+	}
+	// Start datetime reflects the instance's originalTime, not the master's start.
+	instanceStartRFC := time.Unix(instanceOriginalTime, 0).Local().Format(time.RFC3339)
+	if !strings.Contains(out, instanceStartRFC) {
+		t.Errorf("expected instance start %s in output, got: %s", instanceStartRFC, out)
+	}
+	// Master's summary is inherited on the synthetic instance snapshot.
+	if !strings.Contains(out, "\"summary\": \"Weekly Sync\"") {
+		t.Errorf("expected inherited summary in output, got: %s", out)
+	}
+	// The synthetic snapshot drops recurrence so classifiers see a plain instance.
+	if strings.Contains(out, "\"recurrence\":") {
+		t.Errorf("recurrence must be stripped from the synthetic instance snapshot, got: %s", out)
 	}
 }
 
@@ -4376,10 +4457,14 @@ func TestRecurringMasterEventID_Shapes(t *testing.T) {
 func TestUpdate_RoomCheck_EventNotFound_FallsBackToMaster(t *testing.T) {
 	f, _, _, reg := cmdutil.TestFactory(t, defaultConfig())
 
-	// First GET on the instance event: 193001.
+	// First GET on the instance event: 193001. Reusable because both the
+	// +update pre-fetch (recurring-kind detection) and the room-check
+	// snapshot GET hit this same URL; they both need the 193001 answer to
+	// fall through to the master snapshot.
 	instanceStub := &httpmock.Stub{
-		Method: "GET",
-		URL:    "/open-apis/calendar/v4/calendars/cal_rc/events/uid_master_1742515200",
+		Method:   "GET",
+		URL:      "/open-apis/calendar/v4/calendars/cal_rc/events/uid_master_1742515200",
+		Reusable: true,
 		Body: map[string]interface{}{
 			"code": 193001,
 			"msg":  "event not found",
@@ -4390,8 +4475,9 @@ func TestUpdate_RoomCheck_EventNotFound_FallsBackToMaster(t *testing.T) {
 	// Fallback GET on the master event: 200 with an existing room attendee, so
 	// the pre-check has something to reason about.
 	masterStub := &httpmock.Stub{
-		Method: "GET",
-		URL:    "/open-apis/calendar/v4/calendars/cal_rc/events/uid_master_0",
+		Method:   "GET",
+		URL:      "/open-apis/calendar/v4/calendars/cal_rc/events/uid_master_0",
+		Reusable: true,
 		Body: map[string]interface{}{
 			"code": 0, "msg": "ok",
 			"data": map[string]interface{}{
@@ -4400,6 +4486,7 @@ func TestUpdate_RoomCheck_EventNotFound_FallsBackToMaster(t *testing.T) {
 					"summary":    "Weekly sync",
 					"start_time": map[string]interface{}{"timestamp": "1742515200", "timezone": "Asia/Shanghai"},
 					"end_time":   map[string]interface{}{"timestamp": "1742518800", "timezone": "Asia/Shanghai"},
+					"recurrence": "FREQ=DAILY;INTERVAL=1",
 					"attendees":  []interface{}{map[string]interface{}{"type": "resource", "room_id": "omm_from_master"}},
 				},
 			},
@@ -4442,6 +4529,7 @@ func TestUpdate_RoomCheck_EventNotFound_FallsBackToMaster(t *testing.T) {
 		"--calendar-id", "cal_rc",
 		"--start", "2025-03-21T08:00:00+08:00",
 		"--end", "2025-03-21T09:00:00+08:00",
+		"--apply-to", "single",
 		"--as", "bot",
 	}, f, nil)
 	if err != nil {
