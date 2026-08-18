@@ -16,7 +16,7 @@
 | 已有 PPT 继续追加或插入页面 | 使用 [`+add-slide`](lark-slides-add-slide.md)，必要时配合 `--before-slide-id` |
 
 > [!IMPORTANT]
-> `slides +create` 带页面时底层会逐页创建，不是原子操作。中途失败时先记录 `xml_presentation_id`，回读确认当前状态，再继续修复或追加。
+> `slides +create` 带页面时底层会逐页创建，不是原子操作。每页提交时服务端都会做版式校验，不合格的那一页返回 `4000153` 并中止，**在它之前的页面和演示文稿都会保留**。中途失败时先记录报错提示里的 `xml_presentation_id`，回读确认当前状态，再继续修复或追加。
 
 **CRITICAL — 提交前必须先跑版式 lint**：把待提交的 `<slide>` XML 存成本地文件，运行 [`scripts/xml_lint.py`](../../scripts/xml_lint.py)，`summary.error_count` 必须为 0。
 
@@ -58,7 +58,7 @@ lark-cli slides +create --title "项目汇报" --slide @./slide-01.xml --dry-run
 > [!IMPORTANT]
 > 不带页面参数时，`slides +create` 只创建空白演示文稿。创建后用 [`+add-slide`](lark-slides-add-slide.md) 逐页添加 slide 内容。
 >
-> 带了页面时，CLI 先创建空白演示文稿，再逐页调用 slide 创建接口添加页面。如果某一页添加失败，CLI 会停止并报错，已创建的演示文稿和已添加的页面会保留。
+> 带了页面时，CLI 先创建空白演示文稿，再逐页调用 slide 创建接口添加页面，每页各自过一次服务端版式校验。如果某一页失败，CLI 会停止并报错，已创建的演示文稿和已添加的页面会保留，报错会说清是第几页失败、之前落了几页。
 >
 > 如果演示文稿是**以应用身份（bot）创建**的，如 `lark-cli slides +create --as bot`，CLI 会**尝试为当前 CLI 用户自动授予该演示文稿的 `full_access`（可管理权限）**。
 >
@@ -76,6 +76,7 @@ lark-cli slides +create --title "项目汇报" --slide @./slide-01.xml --dry-run
 | `--title` | 否 | 演示文稿标题（不传则默认 "Untitled"） |
 | `--slide` | 否 | 一页 `<slide>` XML，或 `@路径`；可重复，最多 10 次。格式见[页面输入形式](#页面输入形式) |
 | `--slides` | 否 | 页面 XML 的 JSON 字符串数组，最多 10 个；支持 `@文件` 和 `-`（stdin）。格式见[页面输入形式](#页面输入形式) |
+| `--no-lint` | 否 | 跳过服务端版式校验。默认每页提交都校验，不合格的那一页返回 `4000153` 且不写入；只在确认门禁判错、这一页必须原样发布时用。见 [error-handling.md](../workflow/error-handling.md#服务端版式门禁4000153) |
 
 10 页是 CLI 的上限，服务端每次只接收一页。超过 10 页时先用 `+create` 创建空白 PPT，再用 [`+add-slide`](lark-slides-add-slide.md) 逐页添加。
 
@@ -169,6 +170,7 @@ lark-cli slides +add-slide --as user \
 |--------|------|----------|
 | 400 | 参数错误 | 检查参数格式是否正确 |
 | 403 | 权限不足 | 检查是否拥有 `slides:presentation:create` 和 `slides:presentation:write_only` scope |
+| 4000153 `xml lint blocked` | 服务端版式门禁拒绝了这一页，该页没有写入；演示文稿和它之前的页面已经存在 | message 是 JSON，含具体问题；`hint` 会说明是第几页失败、之前落了几页，按它回读后只补剩下的页，别整份重建；确认判错才用 `--no-lint` |
 
 ## 相关命令
 
