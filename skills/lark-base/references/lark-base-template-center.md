@@ -183,8 +183,7 @@ lark-cli base +base-copy --base-token <模板 token> --name "<新 Base 名>" --a
 ```
 
 - `--name` 用用户想要的新 Base 名；不传则沿用模板名。
-- 只有用户明确说“只要结构 / 不要内容”时，才加 `--without-content`。
-- `+base-copy` 的返回和权限说明见 SKILL.md 中 `+base-copy` 的相关规则。
+- `+base-copy` 的复制范围、返回和权限说明见 [Base 创建与资源复制](lark-base-create-and-copy.md)。
 - 如果选中的模板 `link` 包含 `/app/`，不要调用 `+base-copy`。这类应用模板当前仅支持展示给用户，不支持复制创建；用户要求基于应用模板创建时应拒绝并说明能力边界。
 
 ## 注意事项
