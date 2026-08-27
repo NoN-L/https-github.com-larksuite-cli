@@ -5,6 +5,8 @@ package wiki
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/larksuite/cli/internal/citation"
@@ -26,8 +28,8 @@ func TestWikiNodeCitation(t *testing.T) {
 	if c.URL != "https://applink.feishu.cn/client/wiki/open?wikiToken=wikcnTok" {
 		t.Errorf("url = %q", c.URL)
 	}
-	if c.Title != "标题" || c.ResourceID != "wikcnTok" {
-		t.Errorf("title/resource_id = %q %q", c.Title, c.ResourceID)
+	if c.Title != "标题" {
+		t.Errorf("title = %q", c.Title)
 	}
 	if c.PublishTime != citation.Time("1721996760") {
 		t.Errorf("publish_time = %q", c.PublishTime)
@@ -87,7 +89,7 @@ func TestWikiNodeGetMountedExecuteEmitsCitation(t *testing.T) {
 	var envelope struct {
 		OK        bool                   `json:"ok"`
 		Data      map[string]interface{} `json:"data"`
-		Citations []citation.Citation    `json:"citations"`
+		Citations []string               `json:"citations"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
 		t.Fatalf("unmarshal wiki envelope: %v\nstdout=%s", err, stdout.String())
@@ -103,19 +105,21 @@ func TestWikiNodeGetMountedExecuteEmitsCitation(t *testing.T) {
 	}
 
 	got := envelope.Citations[0]
-	if got.SourceType != citation.SourceWiki {
-		t.Errorf("source_type = %d, want %d", got.SourceType, citation.SourceWiki)
+	wantURL := "https://applink.feishu.cn/client/wiki/open?wikiToken=wikcnABC"
+	if !strings.HasPrefix(got, `<document reference_id="`+wantURL+`">`) {
+		t.Errorf("citation = %q, want a <document> element keyed by the applink url", got)
 	}
-	if got.URL != "https://applink.feishu.cn/client/wiki/open?wikiToken=wikcnABC" {
-		t.Errorf("url = %q", got.URL)
+	for _, frag := range []string{
+		"<title>Design Spec</title>",
+		fmt.Sprintf("<source_type>%d</source_type>", citation.SourceWiki),
+		"<url>" + wantURL + "</url>",
+		"<publish_time>" + citation.Time("1700000000") + "</publish_time>",
+	} {
+		if !strings.Contains(got, frag) {
+			t.Errorf("citation %q missing %q", got, frag)
+		}
 	}
-	if got.Title != "Design Spec" {
-		t.Errorf("title = %q", got.Title)
-	}
-	if got.ResourceID != "wikcnABC" {
-		t.Errorf("resource_id = %q, want node_token alone", got.ResourceID)
-	}
-	if got.PublishTime != citation.Time("1700000000") {
-		t.Errorf("publish_time = %q", got.PublishTime)
+	if strings.Contains(got, "<snippet>") {
+		t.Errorf("citation %q must omit empty snippet", got)
 	}
 }

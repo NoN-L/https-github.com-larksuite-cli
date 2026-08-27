@@ -24,8 +24,8 @@ func TestWikiNodeListCitations(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("wikiNodeListCitations() = %#v, want 2 entries", got)
 	}
-	if got[0].SourceType != citation.SourceWiki || got[0].ResourceID != "wik_node_1" {
-		t.Errorf("first source_type/resource_id = %d %q", got[0].SourceType, got[0].ResourceID)
+	if got[0].SourceType != citation.SourceWiki || got[0].Title != "Getting Started" {
+		t.Errorf("first source_type/title = %d %q", got[0].SourceType, got[0].Title)
 	}
 	if got[0].URL != "https://applink.feishu.cn/client/wiki/open?wikiToken=wik_node_1" {
 		t.Errorf("first url = %q", got[0].URL)
@@ -113,7 +113,7 @@ func TestWikiNodeListMountedExecuteEmitsCitations(t *testing.T) {
 		Meta struct {
 			Count int `json:"count"`
 		} `json:"meta"`
-		Citations []citation.Citation `json:"citations"`
+		Citations []string `json:"citations"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
 		t.Fatalf("unmarshal wiki envelope: %v\nstdout=%s", err, stdout.String())
@@ -130,10 +130,10 @@ func TestWikiNodeListMountedExecuteEmitsCitations(t *testing.T) {
 	if len(envelope.Citations) != 2 {
 		t.Fatalf("citations = %#v, want 2 entries (missing token dropped)", envelope.Citations)
 	}
-	if envelope.Citations[0].ResourceID != "wik_node_1" || envelope.Citations[1].ResourceID != "wik_node_2" {
-		t.Errorf("citation order/resource_ids = %q, %q", envelope.Citations[0].ResourceID, envelope.Citations[1].ResourceID)
+	if !strings.Contains(envelope.Citations[0], "wikiToken=wik_node_1") || !strings.Contains(envelope.Citations[1], "wikiToken=wik_node_2") {
+		t.Errorf("citation order/urls = %q, %q", envelope.Citations[0], envelope.Citations[1])
 	}
-	if strings.Contains(stdout.String(), `"publish_time"`) {
+	if strings.Contains(stdout.String(), "<publish_time>") {
 		t.Fatalf("node-list citation must omit publish_time: %s", stdout.String())
 	}
 }

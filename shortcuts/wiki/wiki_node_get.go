@@ -391,10 +391,8 @@ func wikiNodeGetOutput(node *wikiNodeRecord, raw map[string]interface{}) map[str
 // client-side deep-link contract, gated behind LARKSUITE_CLI_CITATION (off by
 // default) and surfaced only in the top-level citations array, never in
 // `data`. So the two decisions coexist: `data` still emits no url; citations
-// may carry an applink url. ResourceID is the node token alone because the
-// citation protocol identifies the referenced object, not its containing
-// space. An empty nodeToken yields an empty URL and the framework drops the
-// entry (citation.Normalize).
+// may carry an applink url. An empty nodeToken yields an empty URL and the
+// framework drops the entry (citation.Normalize).
 func wikiNodeCitation(brand core.LarkBrand, nodeToken, title, objEditTime string) []citation.Citation {
 	entry := citation.Citation{
 		SourceType:  citation.SourceWiki,
@@ -403,7 +401,6 @@ func wikiNodeCitation(brand core.LarkBrand, nodeToken, title, objEditTime string
 	}
 	if nodeToken != "" {
 		entry.URL = core.ResolveEndpoints(brand).AppLink + "/client/wiki/open?wikiToken=" + url.QueryEscape(nodeToken)
-		entry.ResourceID = nodeToken
 	}
 	return []citation.Citation{entry}
 }
