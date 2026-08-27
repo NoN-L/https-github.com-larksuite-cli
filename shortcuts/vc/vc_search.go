@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/larksuite/cli/errs"
+	"github.com/larksuite/cli/internal/citation"
 	"github.com/larksuite/cli/internal/output"
 	"github.com/larksuite/cli/shortcuts/common"
 )
@@ -21,6 +22,7 @@ const (
 	defaultVCSearchPageSize = 15
 	maxVCSearchPageSize     = 30
 	maxVCSearchQueryLen     = 50
+	searchLogPrefix         = "[vc +search]"
 )
 
 // toRFC3339 parses a time string via ParseTime (unix timestamp) and formats it as RFC3339.
@@ -177,6 +179,10 @@ var VCSearch = common.Shortcut{
 	Scopes:      []string{"vc:meeting.search:read"},
 	AuthTypes:   []string{"user"},
 	HasFormat:   true,
+	Citation: &common.CitationDefinition{
+		SourceTypes: []citation.SourceType{citation.SourceMeeting},
+		Build:       vcSearchCitations,
+	},
 	Flags: []common.Flag{
 		{Name: "query", Desc: "search keyword"},
 		{Name: "start", Desc: "start time (ISO 8601 or YYYY-MM-DD, e.g. 2026-03-24T00:00+08:00)"},
@@ -238,6 +244,7 @@ var VCSearch = common.Shortcut{
 				}
 			}
 		}
+		annotateSearchTopics(ctx, runtime, items)
 		outData := map[string]interface{}{
 			"items":      items,
 			"has_more":   data["has_more"],
