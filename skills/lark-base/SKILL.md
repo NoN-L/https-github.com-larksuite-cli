@@ -30,7 +30,7 @@ metadata:
 
 **读取 Base：** Base 信息用 `+base-get`，资源目录按下方 Base Block 资源模型读取。
 
-**写入 Base：** 创建或复制整个 Base 前完整读取 [Base 创建与资源复制](references/lark-base-create-and-copy.md)；Base 内资源统一按下方 Block 生命周期管理。
+**写入 Base：** 创建新 Base 使用一次 `+base-create --name <base-name> --table-name <table-name> --fields '<field-array>'` 同时创建 Base、首表和 fields；`+base-copy` 复制整个 Base；Base 内资源统一按下方 Block 生命周期管理。
 
 ## Base 模板中心
 
@@ -74,7 +74,7 @@ Block 的 `id` 按类型直接作为对应模块坐标：
 
 Table 本身是 Base Block，也是 Base 的核心数据存储层；Field、Record、View 和 Form 是 Table 内部对象，不是 Base Block。业务数据查询、写入、关联、统计和分析都从 Table 开始。先用 `+table-list` 定位 Table；字段名和目标已知的普通读取可直接进入 Record 命令，只有写入、筛选或关联等依赖字段类型/schema 的任务才补 `+field-list`。多表的 `+field-list` 可以并发执行。基础的 Record / CellValue 读写直接按下方路径；reference 只承载高级分析、完整协议和边界细节。
 
-**读取 Table：** `+table-list` 定位表，`+table-get` 读取详情。复制单个 Table 前完整读取 [Base 创建与资源复制](references/lark-base-create-and-copy.md)；schema 和 records 由下方内部对象操作。
+**读取 Table：** `+table-list` 定位表，`+table-get` 读取详情。Table 专属复制使用 `+table-copy`，异步状态用 `+table-copy-status`；schema 和 records 由下方内部对象操作。
 
 Table 下的大多数更新通过异步链路生效，接口成功返回后立即读取可能暂时看不到最新状态。优先以写入成功响应作为操作结果；任务必须确认最终状态时，先完成本轮相关变更，再统一读取验收，避免逐项写后立即读回。
 
@@ -274,7 +274,8 @@ Folder Block 只承担 Base 目录分组和层级组织。用 `+base-block-list 
 ## 通用执行契约
 
 - Update 先确认命令是完整替换还是 delta：完整替换使用可信当前配置做 read-modify-write，delta 只提交目标变更。
-- 优先用写入返回确认操作成功；需要核验时再读回目标。最终答复区分操作成功与核验结论，只陈述实际证据覆盖的范围。
+- 写操作缺少会实质改变结果且无法从用户请求唯一推导的业务语义时，先一次性询问；CLI 和平台默认值只描述执行行为，不代表用户已授权补齐。
+- 优先用写入返回确认操作成功；需要核验时再读回目标。创建或复制资源的最终答复显式返回写入响应中的对象名称、稳定 ID/token 和访问入口（如有）；核验结论只覆盖实际读取范围。
 - 命令具有 confirmation gate 时，确认目标和影响后使用 `--yes`。
 
 ## 不在本 Skill 范围
