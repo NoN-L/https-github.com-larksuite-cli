@@ -20,7 +20,7 @@ metadata:
 
 开始操作前先确定 `base_token` 和目标实体类型；上下文已提供 `<bitable>` / `<base_refer>` 标签及资源 ID 时直接使用。其余情况按意图选择入口：
 
-1. **URL 或分享链接：** `lark-cli base +url-resolve --url '<url>' --as user`。Base URL 根据返回的 `resource_type` / `block_type` 及 `table_id`、`view_id`、`record_id`、`dashboard_id`、`workflow_id`、`docx_token`、`share_token` 等坐标进入对应模块；BaseApp `/app/` URL 返回 `app_token`，并在链接携带时返回 `workspace_token` 和 `page_id`。解析结果决定链接指向的真实实体类型和 token；同一资源树内，用户明确指定的操作层级优先于 URL 的深层坐标，类型不兼容时先澄清或说明能力边界。
+1. **URL 或分享链接：** `lark-cli base +url-resolve --url '<url>' --as user`。Base URL 根据返回的 `resource_type` / `block_type` 及 `table_id`、`view_id`、`record_id`、`dashboard_id`、`workflow_id`、`docx_token`、`share_token` 等坐标进入对应模块；BaseApp `/app/` URL 返回 `app_token`，并在链接携带时返回 `workspace_token` 和 `page_id`。目标层级以用户明确意图为准：要求操作整个 Base 时，URL 中的 table / view 等深层坐标只用于定位来源，不把目标降级为子资源；只有明确要求操作 Table、View 等子资源时才进入对应模块。解析结果与目标层级不兼容时先澄清或说明能力边界。
 2. **Base 标题或关键词：** `lark-cli base +title-resolve --title '<keyword>' --as user`。单一结果直接取得 `base_token`；多个候选结合标题、所有者和更新时间消歧，仍无法唯一确定时请用户选择。随后按下方 Base Block 资源模型定位目标实体。
 3. **已有 Base 候选列表：** 用户要列出已有 Base 候选，且需要按最近访问、owner、创建人、时间、类型等维度筛选/排序时，转 `lark-cli drive +search --doc-types bitable --as user`。按标题/关键词定位单个 Base 仍用 `+title-resolve`。常见候选列表命令：
    - 最近访问：`lark-cli drive +search --doc-types bitable --sort open_time --opened-since 3m --page-size 20 --as user`
@@ -30,7 +30,7 @@ metadata:
 
 **读取 Base：** Base 信息用 `+base-get`，资源目录按下方 Base Block 资源模型读取。
 
-**写入 Base：** 创建新 Base 使用一次 `+base-create --name <base-name> --table-name <table-name> --fields '<field-array>'` 同时创建 Base、首表和 fields；`+base-copy` 复制整个 Base；Base 内资源统一按下方 Block 生命周期管理。
+**写入 Base：** 先确认新 Base 已有可用于识别或使用的名称、用途或初始结构；三者都缺失且上下文无法唯一确定时，先一次性询问。已有明确目标时，未指定的可选技术参数按命令或相关 reference 的安全默认。创建新 Base 使用一次 `+base-create --name <base-name> --table-name <table-name> --fields '<field-array>'` 同时创建 Base、首表和 fields；`+base-copy` 复制整个 Base；Base 内资源统一按下方 Block 生命周期管理。
 
 ## Base 模板中心
 
@@ -274,8 +274,7 @@ Folder Block 只承担 Base 目录分组和层级组织。用 `+base-block-list 
 ## 通用执行契约
 
 - Update 先确认命令是完整替换还是 delta：完整替换使用可信当前配置做 read-modify-write，delta 只提交目标变更。
-- 写操作缺少执行必需且无法从用户请求及已有明确上下文唯一确定的业务语义时，先一次性询问；未指定的可选参数遵循命令或相关 reference 明确定义的安全默认值，不由 Agent 补入额外业务含义。
-- 按写入返回报告已证明的状态；需要核验时再读回目标。创建或复制资源的最终答复保留响应实际提供且对后续操作有用的主标识或访问入口；批量结果可汇总，核验结论只覆盖实际读取范围。
+- 按写入返回报告已证明的状态；需要核验时再读回目标。创建或复制资源时，最终答复保留响应实际提供的主标识；若同时提供访问入口也一并保留。批量结果可汇总，核验结论只覆盖实际读取范围。
 - 命令具有 confirmation gate 时，确认目标和影响后使用 `--yes`。
 
 ## 不在本 Skill 范围
