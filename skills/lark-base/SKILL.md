@@ -30,7 +30,7 @@ metadata:
 
 **读取 Base：** Base 信息用 `+base-get`，资源目录按下方 Base Block 资源模型读取。
 
-**写入 Base：** 先确认新 Base 已有可用于识别或使用的名称、用途或初始结构；三者都缺失且上下文无法唯一确定时，先一次性询问。已有明确目标时，未指定的可选技术参数按命令或相关 reference 的安全默认。创建新 Base 使用一次 `+base-create --name <base-name> --table-name <table-name> --fields '<field-array>'` 同时创建 Base、首表和 fields；`+base-copy` 复制整个 Base；Base 内资源统一按下方 Block 生命周期管理。
+**写入 Base：** 先确认新 Base 已有可用于识别或使用的名称、用途或初始结构；三者都缺失且上下文无法唯一确定时，先一次性询问。已有明确目标时，用户给出的名称、位置、复制范围等目标属性保持不变；解析和源对象回读只补坐标与未指定项，可选技术参数按命令或相关 reference 的安全默认。创建新 Base 使用一次 `+base-create --name <base-name> --table-name <table-name> --fields '<field-array>'` 同时创建 Base、首表和 fields；`+base-copy` 复制整个 Base；Base 内资源统一按下方 Block 生命周期管理。
 
 ## Base 模板中心
 
@@ -273,7 +273,7 @@ Folder Block 只承担 Base 目录分组和层级组织。用 `+base-block-list 
 
 ## 通用执行契约
 
-- 当前 Skill / reference 已明确的命令直接执行；未明确的入口、参数或跨模块命令，先读取对应模块 Skill / reference 或运行实际 `--help`。子命令与 `schema` path 必须由这些信息源确认后再执行。
+- 当前 Skill / reference 已明确的命令直接执行；未明确的入口、参数或跨模块命令，先读取对应模块 Skill / reference 或对应层级的实际 `--help`，并只使用其中明确列出的子命令和参数，不按近义名称试探。`schema` path 也必须由这些信息源确认后再执行。
 - Update 先确认命令是完整替换还是 delta：完整替换使用可信当前配置做 read-modify-write，delta 只提交目标变更。
 - 按写入返回报告已证明的状态；需要核验时再读回目标。创建或复制资源时，最终答复保留响应实际提供的主标识；若同时提供访问入口也一并保留。批量结果可汇总，核验结论只覆盖实际读取范围。
 - 命令具有 confirmation gate 时，确认目标和影响后使用 `--yes`。
