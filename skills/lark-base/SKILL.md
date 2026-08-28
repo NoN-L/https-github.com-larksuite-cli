@@ -273,6 +273,7 @@ Folder Block 只承担 Base 目录分组和层级组织。用 `+base-block-list 
 
 ## 通用执行契约
 
+- 当前 Skill / reference 已明确的命令直接执行；未明确的入口、参数或跨模块命令，先读取对应模块 Skill / reference 或运行实际 `--help`。子命令与 `schema` path 必须由这些信息源确认后再执行。
 - Update 先确认命令是完整替换还是 delta：完整替换使用可信当前配置做 read-modify-write，delta 只提交目标变更。
 - 按写入返回报告已证明的状态；需要核验时再读回目标。创建或复制资源时，最终答复保留响应实际提供的主标识；若同时提供访问入口也一并保留。批量结果可汇总，核验结论只覆盖实际读取范围。
 - 命令具有 confirmation gate 时，确认目标和影响后使用 `--yes`。
