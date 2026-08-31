@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/larksuite/cli/errs"
+	"github.com/larksuite/cli/internal/core"
 )
 
 // pageSeqTransport replays responders in order, one per request. It lets a test
@@ -644,5 +645,99 @@ func TestStreamPages_FailureCountExcludesPagesThatEmittedNothing(t *testing.T) {
 	if !strings.Contains(errBuf.String(), want) {
 		t.Errorf("ErrOut = %q, want it to contain %q — page 2 emitted nothing and must not be counted",
 			errBuf.String(), want)
+	}
+}
+
+// The classification a later page's failure gets must match the identity the
+// request was actually sent with. An empty opts.Identity is not neutral:
+// errclass rewrites it to "user" and the bot then receives the user-facing
+// recovery text instead of the app-console scope guidance it needs.
+//
+// The command entry points happen to fill Identity today, so this asserts the
+// contract at the layer that owns CheckResponse rather than at the layer that
+// currently happens to protect it.
+func TestPaginateAll_LaterPageErrorKeepsRequestIdentityWhenOptsOmitsIt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		optsID    core.Identity
+		requestAs core.Identity
+		want      core.Identity
+	}{
+		{"opts empty falls back to the request", "", core.AsBot, core.AsBot},
+		{"opts auto is treated as unresolved", core.AsAuto, core.AsBot, core.AsBot},
+		{"opts wins when it is a real identity", core.AsUser, core.AsBot, core.AsUser},
+		{"both unset lands on user", "", "", core.AsUser},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ac, _ := newTestAPIClient(t, pageSeqTransport(
+				firstPageHasMore, businessFailure(230027, "user not authorized")))
+
+			_, err := ac.PaginateAll(context.Background(), RawApiRequest{
+				Method: "GET", URL: "/open-apis/test", As: tc.requestAs,
+			}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: tc.optsID})
+
+			if err == nil {
+				t.Fatal("PaginateAll() error = nil, want business error from page 2")
+			}
+			var perm *errs.PermissionError
+			if !errors.As(err, &perm) {
+				t.Fatalf("error is %T, want *errs.PermissionError; err = %v", err, err)
+			}
+			if core.Identity(perm.Identity) != tc.want {
+				t.Errorf("PermissionError.Identity = %q, want %q", perm.Identity, tc.want)
+			}
+		})
+	}
+}
+
+func TestStreamPages_LaterPageErrorKeepsRequestIdentityWhenOptsOmitsIt(t *testing.T) {
+	ac, _ := newTestAPIClient(t, pageSeqTransport(
+		firstPageHasMore, businessFailure(230027, "user not authorized")))
+
+	_, _, err := ac.StreamPages(context.Background(), RawApiRequest{
+		Method: "GET", URL: "/open-apis/test", As: core.AsBot,
+	}, func([]interface{}) error { return nil },
+		PaginationOptions{PageLimit: 0, PageDelay: -1})
+
+	if err == nil {
+		t.Fatal("StreamPages() error = nil, want business error from page 2")
+	}
+	var perm *errs.PermissionError
+	if !errors.As(err, &perm) {
+		t.Fatalf("error is %T, want *errs.PermissionError; err = %v", err, err)
+	}
+	if core.Identity(perm.Identity) != core.AsBot {
+		t.Errorf("PermissionError.Identity = %q, want %q", perm.Identity, core.AsBot)
+	}
+}
+
+// An HTTP error whose body still says code 0 is the combination that slips past
+// both of the other guards: the business-code block reads success and falls
+// through, and the page is a readable object with a usable code, so only the
+// status branch can catch it.
+func TestPaginateAll_LaterPageHTTPErrorWithZeroCodeIsStillAFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		wantCat errs.Category
+	}{
+		{"500 with code 0", 500, errs.CategoryNetwork},
+		{"404 with code 0", 404, errs.CategoryAPI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ac, _ := newTestAPIClient(t, pageSeqTransport(
+				firstPageHasMore, statusResponse(tc.status, `{"code":0,"msg":"ok"}`)))
+
+			_, err := ac.PaginateAll(context.Background(), RawApiRequest{
+				Method: "GET", URL: "/open-apis/test", As: "bot",
+			}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
+
+			if err == nil {
+				t.Fatalf("PaginateAll() error = nil, want HTTP %d from page 2 despite code 0", tc.status)
+			}
+			if got := errs.CategoryOf(err); got != tc.wantCat {
+				t.Errorf("errs.CategoryOf(err) = %q, want %q", got, tc.wantCat)
+			}
+		})
 	}
 }

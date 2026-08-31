@@ -437,6 +437,24 @@ func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opt
 		pageDelay = 200
 	}
 
+	// This loop owns the CheckResponse call that classifies a later page's
+	// business failure, so it resolves the identity that classification uses
+	// instead of trusting every caller to have filled opts in. An empty identity
+	// is not neutral: errclass rewrites it to "user" (classify.go:317) and then
+	// hands a bot the user-facing recovery text — "ask an admin" where the bot
+	// needed the app-console scope guidance.
+	//
+	// The request already carries the identity it was sent with, so fall back to
+	// it before guessing. AsAuto means "not resolved yet" rather than a real
+	// identity, so it is treated as unset at both steps.
+	identity := opts.Identity
+	if identity == "" || identity == core.AsAuto {
+		identity = request.As
+	}
+	if identity == "" || identity == core.AsAuto {
+		identity = core.AsUser
+	}
+
 	for {
 		page++
 		params := make(map[string]interface{})
@@ -486,7 +504,7 @@ func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opt
 					return append(allResults, result), nil
 				}
 				fmt.Fprintf(c.ErrOut, "[page %d] API error (code=%.0f), stopping pagination\n", page, code)
-				return allResults, c.CheckResponse(result, opts.Identity)
+				return allResults, c.CheckResponse(result, identity)
 			}
 		}
 

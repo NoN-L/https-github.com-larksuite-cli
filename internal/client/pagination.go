@@ -20,11 +20,11 @@ type PaginationOptions struct {
 	// positive.
 	PageDelay int
 	// Identity is used when a later page's non-zero code is turned into a typed
-	// error. The cmd/api and cmd/service entry points both fill it from the
-	// request identity. shortcuts/common/runner.go passes the caller's opts
-	// through unchanged and adds no fallback, so a shortcut that omits it would
-	// arrive here empty; errclass then classifies as "user", which would give a
-	// bot the user-facing recovery hint. No shortcut calls those wrappers today.
+	// error. It is optional: paginateLoop falls back to the request's own
+	// identity and finally to AsUser, treating AsAuto as unresolved, so a caller
+	// that leaves it empty still classifies a bot's failure as a bot's. Setting
+	// it is only necessary to classify as something other than the identity the
+	// request was sent with.
 	Identity core.Identity
 }
 
