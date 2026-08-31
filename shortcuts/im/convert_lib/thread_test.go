@@ -371,15 +371,16 @@ func TestExpandThreadRepliesTruncatesOnBudgetBoundary(t *testing.T) {
 		}), nil
 	}))
 
-	// 3 threads × 4 replies = 12, but totalLimit = 10. So:
+	// 4 threads × 4 replies = 16, but totalLimit = 10. So:
 	//   - thread 0 fully attached (4 replies; running total 4)
 	//   - thread 1 fully attached (4 replies; running total 8)
 	//   - thread 2 truncated to 2 replies (running total 10), has_more=true
-	//   - any thread 3+ would be dropped entirely
+	//   - thread 3 is omitted by the exhausted budget, with has_more=true
 	messages := []map[string]interface{}{
 		{"message_id": "om_root_0", "thread_id": "omt_0"},
 		{"message_id": "om_root_1", "thread_id": "omt_1"},
 		{"message_id": "om_root_2", "thread_id": "omt_2"},
+		{"message_id": "om_root_3", "thread_id": "omt_3"},
 	}
 
 	ExpandThreadReplies(runtime, messages, map[string]string{}, 10, 10)
@@ -393,6 +394,13 @@ func TestExpandThreadRepliesTruncatesOnBudgetBoundary(t *testing.T) {
 	if messages[2]["thread_has_more"] != true {
 		t.Fatalf("thread 2 was truncated by budget but thread_has_more = %#v, want true",
 			messages[2]["thread_has_more"])
+	}
+	if replies, ok := messages[3]["thread_replies"]; ok {
+		t.Fatalf("thread 3 replies = %#v, want omitted after budget exhaustion", replies)
+	}
+	if messages[3]["thread_has_more"] != true {
+		t.Fatalf("thread 3 was omitted by budget but thread_has_more = %#v, want true",
+			messages[3]["thread_has_more"])
 	}
 	// And the truncated host must NOT be flagged with thread_replies_error —
 	// budget truncation is success, not failure.
