@@ -374,43 +374,16 @@ func (c *APIClient) CallAPI(ctx context.Context, request RawApiRequest) (interfa
 	return result, nil
 }
 
-// jsonKindOf names a decoded JSON value the way the API reader would, so an
-// invalid-page error reads "returned null" rather than "returned <nil>".
-func jsonKindOf(v interface{}) string {
-	switch v.(type) {
-	case nil:
-		return "null"
-	case []interface{}:
-		return "an array"
-	case string:
-		return "a string"
-	case bool:
-		return "a boolean"
-	case json.Number:
-		return "a number"
-	default:
-		return fmt.Sprintf("a %T", v)
-	}
-}
-
-// callPage is CallAPI plus the raw response, and is otherwise identical to it.
-// CallAPI deliberately drops the *larkcore.ApiResp, and dropping it is precisely
-// why the pagination loop could not tell a 4xx/5xx page from a successful one:
-// nothing below CallAPI reads the HTTP status, so a gateway 502 whose JSON body
-// carries no non-zero business code arrived looking exactly like a normal page.
+// callPage is CallAPI plus the raw response. CallAPI drops the
+// *larkcore.ApiResp, which is why the pagination loop could not tell a 4xx/5xx
+// page from a successful one — nothing below it reads the HTTP status.
 //
-// The parse-failure branch classifies by status first, the way HandleResponse
-// does, because it is reachable for the shape that matters most: a gateway 502
-// or 504 served as text/html. The SDK only unmarshals a body it believes is
-// JSON, so a non-JSON error page comes back from DoAPI without an error, with
-// the real status still on the response, and only ParseJSONResponse rejects it.
-// Reporting that as an internal decode failure would exit 5 where plain `api`
-// exits 4 — HandleResponse classifies the same response by status (response.go)
-// and the paginated path has to agree.
-//
-// When the body does claim to be JSON the SDK decodes it inside DoAPI and fails
-// there instead, with no response to read a status from; that path is unchanged
-// and stays an internal error on both sides.
+// The parse-failure branch must classify by status, as HandleResponse does
+// (response.go), or --page-all exits 5 where plain `api` exits 4. It is
+// reachable: the SDK decodes only a body it believes is JSON, so a text/html
+// gateway page returns from DoAPI without an error, status intact, and only
+// ParseJSONResponse rejects it. A body claiming to be JSON fails inside DoAPI
+// instead, with no response to read a status from.
 func (c *APIClient) callPage(ctx context.Context, request RawApiRequest) (interface{}, *larkcore.ApiResp, error) {
 	resp, err := c.DoAPI(ctx, request)
 	if err != nil {
@@ -438,15 +411,12 @@ func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opt
 	}
 
 	// This loop owns the CheckResponse call that classifies a later page's
-	// business failure, so it resolves the identity that classification uses
-	// instead of trusting every caller to have filled opts in. An empty identity
-	// is not neutral: errclass rewrites it to "user" (classify.go:317) and then
-	// hands a bot the user-facing recovery text — "ask an admin" where the bot
-	// needed the app-console scope guidance.
-	//
-	// The request already carries the identity it was sent with, so fall back to
-	// it before guessing. AsAuto means "not resolved yet" rather than a real
-	// identity, so it is treated as unset at both steps.
+	// failure, so it resolves the identity that classification uses rather than
+	// trusting every caller to fill opts in. An empty identity is not neutral:
+	// errclass rewrites it to "user" (classify.go:317) and hands a bot the
+	// user-facing recovery text. The request carries the identity it was sent
+	// with, so prefer it over guessing; AsAuto means "not resolved yet" and is
+	// treated as unset at both steps.
 	identity := opts.Identity
 	if identity == "" || identity == core.AsAuto {
 		identity = request.As
@@ -509,16 +479,13 @@ func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opt
 		}
 
 		// Order matters and mirrors HandleResponse (response.go): the business
-		// code is authoritative wherever the body carries one, and the HTTP
-		// status classifies every failure it leaves behind. Checking status
-		// first would reclassify a 4xx that also carries a real code — 403 +
-		// 230027 would stop being an authorization error, and on page 1 it would
-		// skip the raw-response dump the command layer owns.
-		//
-		// Without this branch a gateway 502 is indistinguishable from a page:
-		// it carries no code, so the block above never fires, and the run ends
-		// as a success. That is the same silent truncation as #2477, reached
-		// through the failure shape most likely to happen mid-pagination.
+		// code wins wherever the body carries one, and the status classifies what
+		// it leaves behind. Checking status first would demote a 4xx that also
+		// carries a real code — 403 + 230027 would stop being an authorization
+		// error, and page 1 would skip the raw-response dump the command layer
+		// owns. Without the branch at all, a gateway 502 carries no code, the
+		// block above never fires, and the run ends as a success: #2477 again,
+		// through the failure most likely to happen mid-pagination.
 		if resp.StatusCode >= 400 {
 			if page > 1 {
 				fmt.Fprintf(c.ErrOut, "[page %d] HTTP %d, stopping pagination\n", page, resp.StatusCode)
@@ -526,35 +493,20 @@ func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opt
 			return allResults, httpStatusError(resp.StatusCode, resp.RawBody)
 		}
 
-		// A later page exists only because the page before it advertised more
-		// data. One that is not a readable page object — a JSON null, a bare
-		// array, an object with no code field — cannot be that continuation, so
-		// ending the loop here would report a partial run as complete.
+		// A later page exists only because the one before it advertised more data,
+		// so a page reporting nothing readable is not that continuation and
+		// finishing here would call a partial run complete. The test is
+		// decodability, not presence: ToFloat64 yields 0 for a real code 0 and
+		// for anything non-numeric alike, so the success check above cannot tell
+		// `"code": null` from success. A non-object page reaches this with no
+		// code to decode and the same condition catches it.
 		//
-		// Page 1 is deliberately exempt: nothing has been promised yet, so an
-		// empty or code-less first response is the caller's to interpret, and
-		// erroring on it would change what plain `api` already returns.
-		if page > 1 {
-			if !isPageObject {
-				fmt.Fprintf(c.ErrOut, "[page %d] response is not a JSON object, stopping pagination\n", page)
-				return allResults, errs.NewInternalError(errs.SubtypeInvalidResponse,
-					"page %d of a --page-all run returned %s instead of a page object", page, jsonKindOf(result))
-			}
-			// The success test above reads only ToFloat64's value, and that value
-			// is 0 both for a real code 0 and for anything undecodable. Keying
-			// this guard on the field's presence would let `"code": null` through
-			// as a successful page; keying it on decodability is what actually
-			// separates "this page reported success" from "this page did not
-			// report anything we can read".
-			if !codeIsUsable {
-				fmt.Fprintf(c.ErrOut, "[page %d] response carries no usable code field, stopping pagination\n", page)
-				if raw, present := resultMap["code"]; present {
-					return allResults, errs.NewInternalError(errs.SubtypeInvalidResponse,
-						"page %d of a --page-all run returned a code field that is not a number (%s)", page, jsonKindOf(raw))
-				}
-				return allResults, errs.NewInternalError(errs.SubtypeInvalidResponse,
-					"page %d of a --page-all run returned an object with no code field", page)
-			}
+		// Page 1 is exempt: nothing has been promised yet, and erroring on a
+		// code-less first response would change what plain `api` accepts.
+		if page > 1 && !codeIsUsable {
+			fmt.Fprintf(c.ErrOut, "[page %d] response carries no usable code, stopping pagination\n", page)
+			return allResults, errs.NewInternalError(errs.SubtypeInvalidResponse,
+				"page %d of a --page-all run returned no usable code field", page)
 		}
 
 		if onResult != nil {
@@ -646,17 +598,13 @@ func (c *APIClient) StreamPages(ctx context.Context, request RawApiRequest, onIt
 		return nil
 	})
 	if loopErr != nil {
-		// Streaming formats have already written every page that succeeded to
-		// stdout, and this is the only place that says how much that was. The
-		// exit code tells the caller the run is incomplete; without this line
-		// nothing tells them how far it got, which is exactly the question a
-		// partial stdout raises. Reported separately from the success summary
-		// so the two are never mistaken for each other.
+		// Streaming formats have already written the pages that succeeded, so the
+		// exit code says the run is incomplete and this line says how far it got.
+		// Worded apart from the success summary so the two are never confused.
 		//
 		// emittedPages, not len(results): a page whose data carries no array
 		// field is fetched and accumulated but never offered to onItems, so it
-		// put nothing on stdout. Counting it here would answer "how much of my
-		// output is real" with a page that produced none.
+		// put nothing on stdout and must not be counted here.
 		if hasItems {
 			fmt.Fprintf(c.ErrOut, "[pagination] streamed %d pages, %d total items before the run failed\n", emittedPages, totalItems)
 		}

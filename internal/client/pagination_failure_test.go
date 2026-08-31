@@ -219,74 +219,6 @@ func statusResponse(status int, body string) func() (*http.Response, error) {
 	}
 }
 
-// A gateway 5xx carries no business code, so the code!=0 branch never fires and
-// the page used to be appended as a success. HandleResponse already classifies
-// this shape by status; the pagination path must not be the one place that
-// swallows it.
-func TestPaginateAll_LaterPageHTTPErrorWithoutBusinessCodePropagates(t *testing.T) {
-	ac, _ := newTestAPIClient(t, pageSeqTransport(
-		firstPageHasMore, statusResponse(502, `{"msg":"Bad Gateway"}`)))
-
-	_, err := ac.PaginateAll(context.Background(), RawApiRequest{
-		Method: "GET", URL: "/open-apis/test", As: "bot",
-	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-	if err == nil {
-		t.Fatal("PaginateAll() error = nil, want HTTP 502 from page 2")
-	}
-	if got := errs.CategoryOf(err); got != errs.CategoryNetwork {
-		t.Errorf("errs.CategoryOf(err) = %q, want %q", got, errs.CategoryNetwork)
-	}
-}
-
-// A 200 whose body is JSON null leaves result == nil, so the map assertion that
-// guards the code check fails and the loop breaks with pageToken empty.
-func TestPaginateAll_LaterPageNullBodyPropagates(t *testing.T) {
-	ac, _ := newTestAPIClient(t, pageSeqTransport(
-		firstPageHasMore, statusResponse(200, `null`)))
-
-	_, err := ac.PaginateAll(context.Background(), RawApiRequest{
-		Method: "GET", URL: "/open-apis/test", As: "bot",
-	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-	if err == nil {
-		t.Fatal("PaginateAll() error = nil, want failure for an uninterpretable page 2")
-	}
-	// Asserting the subtype, not just that something failed: a bare error would
-	// satisfy the check above while exiting under a different code than the
-	// invalid-response contract this branch promises.
-	p, ok := errs.ProblemOf(err)
-	if !ok {
-		t.Fatalf("errs.ProblemOf(err) = _, false; want a typed problem; err = %T: %v", err, err)
-	}
-	if p.Subtype != errs.SubtypeInvalidResponse {
-		t.Errorf("subtype = %q, want %q", p.Subtype, errs.SubtypeInvalidResponse)
-	}
-}
-
-// Page 1 promised more data; a later page with no code field cannot be read as
-// a valid continuation, so reporting the run as complete is the same lie #2477
-// is about.
-func TestPaginateAll_LaterPageObjectWithoutCodePropagates(t *testing.T) {
-	ac, _ := newTestAPIClient(t, pageSeqTransport(
-		firstPageHasMore, statusResponse(200, `{"data":{"items":[]}}`)))
-
-	_, err := ac.PaginateAll(context.Background(), RawApiRequest{
-		Method: "GET", URL: "/open-apis/test", As: "bot",
-	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-	if err == nil {
-		t.Fatal("PaginateAll() error = nil, want failure for a page 2 carrying no code")
-	}
-	p, ok := errs.ProblemOf(err)
-	if !ok {
-		t.Fatalf("errs.ProblemOf(err) = _, false; want a typed problem; err = %T: %v", err, err)
-	}
-	if p.Subtype != errs.SubtypeInvalidResponse {
-		t.Errorf("subtype = %q, want %q", p.Subtype, errs.SubtypeInvalidResponse)
-	}
-}
-
 // Ordering guard: a response that carries BOTH a 4xx status and a non-zero
 // business code must still classify by the code, the way HandleResponse does
 // (check() runs before the status branch). Classifying by status here would
@@ -327,23 +259,6 @@ func TestPaginateAll_FirstPageHTTPErrorPropagates(t *testing.T) {
 	}
 }
 
-func TestStreamPages_LaterPageHTTPErrorWithoutBusinessCodePropagates(t *testing.T) {
-	ac, _ := newTestAPIClient(t, pageSeqTransport(
-		firstPageHasMore, statusResponse(502, `{"msg":"Bad Gateway"}`)))
-
-	_, _, err := ac.StreamPages(context.Background(), RawApiRequest{
-		Method: "GET", URL: "/open-apis/test", As: "bot",
-	}, func([]interface{}) error { return nil },
-		PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-	if err == nil {
-		t.Fatal("StreamPages() error = nil, want HTTP 502 from page 2")
-	}
-	if got := errs.CategoryOf(err); got != errs.CategoryNetwork {
-		t.Errorf("errs.CategoryOf(err) = %q, want %q", got, errs.CategoryNetwork)
-	}
-}
-
 // The [page N] progress lines are the only place the loop treats page 1 and a
 // later page differently on the failure path, and paginateLoop's comment names
 // that guard specifically. It has to be asserted here, on the client's own
@@ -374,72 +289,6 @@ func TestPaginateAll_StoppingLineIsLaterPagesOnly(t *testing.T) {
 	})
 }
 
-// Streaming formats leave the successful pages on stdout, so the run's extent
-// is information the caller cannot recover from the exit code alone.
-func TestStreamPages_FailureReportsHowMuchWasStreamed(t *testing.T) {
-	ac, errBuf := newTestAPIClient(t, pageSeqTransport(
-		firstPageHasMore, businessFailure(230027, "user not authorized")))
-
-	var streamed []interface{}
-	_, _, err := ac.StreamPages(context.Background(), RawApiRequest{
-		Method: "GET", URL: "/open-apis/test", As: "bot",
-	}, func(items []interface{}) error {
-		streamed = append(streamed, items...)
-		return nil
-	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-	if err == nil {
-		t.Fatal("StreamPages() error = nil, want business error from page 2")
-	}
-	// The counts in the summary line are only meaningful if the items really
-	// reached the caller, so assert the emission itself rather than trusting
-	// the line to describe it.
-	if len(streamed) != 1 {
-		t.Fatalf("onItems received %d items, want the single page-1 item; got %#v", len(streamed), streamed)
-	}
-	if item, ok := streamed[0].(map[string]interface{}); !ok || item["id"] != "first" {
-		t.Errorf("streamed item = %#v, want the page-1 item {id: first}", streamed[0])
-	}
-	want := "[pagination] streamed 1 pages, 1 total items before the run failed"
-	if !strings.Contains(errBuf.String(), want) {
-		t.Errorf("ErrOut = %q, want it to contain %q", errBuf.String(), want)
-	}
-}
-
-// util.ToFloat64 returns (0, false) for anything that is not a number, and the
-// loop reads only the value — so a code that is present but undecodable looks
-// exactly like code 0. Checking the key's presence is not enough.
-func TestPaginateAll_LaterPageUndecodableCodePropagates(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		body string
-	}{
-		{"null code", `{"code":null,"msg":"gateway error"}`},
-		{"string code", `{"code":"230027","msg":"user not authorized"}`},
-		{"object code", `{"code":{},"msg":"nonsense"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ac, _ := newTestAPIClient(t, pageSeqTransport(
-				firstPageHasMore, statusResponse(200, tc.body)))
-
-			_, err := ac.PaginateAll(context.Background(), RawApiRequest{
-				Method: "GET", URL: "/open-apis/test", As: "bot",
-			}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-			if err == nil {
-				t.Fatal("PaginateAll() error = nil, want failure for an undecodable code")
-			}
-			p, ok := errs.ProblemOf(err)
-			if !ok {
-				t.Fatalf("errs.ProblemOf(err) = _, false; want a typed problem; err = %T: %v", err, err)
-			}
-			if p.Subtype != errs.SubtypeInvalidResponse {
-				t.Errorf("subtype = %q, want %q", p.Subtype, errs.SubtypeInvalidResponse)
-			}
-		})
-	}
-}
-
 // A body that claims to be JSON is decoded by the SDK inside DoAPI, which fails
 // there and returns no response — so these never reach callPage's parse branch
 // and stay internal errors. Only a body whose Content-Type is not JSON gets that
@@ -457,6 +306,8 @@ func TestPaginateAll_UnparseableJSONLaterPageFailsInsideDoAPI(t *testing.T) {
 	}{
 		{"truncated JSON on 200", 200, `{"code":0,`},
 		{"HTML on 502", 502, `<html>Bad Gateway</html>`},
+		{"code is a string", 200, `{"code":"230027","msg":"user not authorized"}`},
+		{"code is an object", 200, `{"code":{},"msg":"nonsense"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ac, _ := newTestAPIClient(t, pageSeqTransport(
@@ -497,154 +348,6 @@ func ctResponse(status int, contentType, body string) func() (*http.Response, er
 			Header:     h,
 			Body:       io.NopCloser(strings.NewReader(body)),
 		}, nil
-	}
-}
-
-// A gateway 5xx is served as text/html far more often than as JSON. The SDK
-// leaves such a body alone, so it arrives at callPage with the status intact and
-// must be classified by it: HandleResponse does exactly that for the same
-// response (response.go), and reporting an internal decode failure here would
-// exit 5 where plain `api` exits 4.
-func TestPaginateAll_LaterPageNonJSONErrorIsClassifiedByStatus(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		status      int
-		contentType string
-		body        string
-		wantCat     errs.Category
-	}{
-		{"502 text/html", 502, "text/html", `<html>Bad Gateway</html>`, errs.CategoryNetwork},
-		{"502 text/plain", 502, "text/plain", `Bad Gateway`, errs.CategoryNetwork},
-		{"502 with no content-type", 502, "", `<html>Bad Gateway</html>`, errs.CategoryNetwork},
-		{"404 text/html", 404, "text/html", `<html>Not Found</html>`, errs.CategoryAPI},
-		// 504 is deliberately absent: the SDK maps it to a server timeout inside
-		// DoAPI, so it never reaches this branch and a case for it would pass
-		// whether or not the branch exists.
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ac, _ := newTestAPIClient(t, pageSeqTransport(
-				firstPageHasMore, ctResponse(tc.status, tc.contentType, tc.body)))
-
-			_, err := ac.PaginateAll(context.Background(), RawApiRequest{
-				Method: "GET", URL: "/open-apis/test", As: "bot",
-			}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-			if err == nil {
-				t.Fatalf("PaginateAll() error = nil, want HTTP %d from page 2", tc.status)
-			}
-			if got := errs.CategoryOf(err); got != tc.wantCat {
-				t.Errorf("errs.CategoryOf(err) = %q, want %q (status must classify a non-JSON error page)",
-					got, tc.wantCat)
-			}
-		})
-	}
-}
-
-// The counterpart: when the body claims to be JSON the SDK decodes it inside
-// DoAPI and fails there, with no response left to read a status from. Both
-// paths report an internal error, so the two agree; this pins which one runs.
-func TestPaginateAll_LaterPageJSONContentTypeFailsInsideDoAPI(t *testing.T) {
-	ac, _ := newTestAPIClient(t, pageSeqTransport(
-		firstPageHasMore, ctResponse(502, "application/json", `<html>Bad Gateway</html>`)))
-
-	_, err := ac.PaginateAll(context.Background(), RawApiRequest{
-		Method: "GET", URL: "/open-apis/test", As: "bot",
-	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-	if err == nil {
-		t.Fatal("PaginateAll() error = nil, want a decode failure from page 2")
-	}
-	p, ok := errs.ProblemOf(err)
-	if !ok {
-		t.Fatalf("errs.ProblemOf(err) = _, false; want a typed problem; err = %T: %v", err, err)
-	}
-	if p.Subtype != errs.SubtypeInvalidResponse {
-		t.Errorf("subtype = %q, want %q", p.Subtype, errs.SubtypeInvalidResponse)
-	}
-}
-
-// onItems is what writes a page out, and it can refuse — a safety scan or a
-// failing writer. Items it rejected never reached stdout, so counting them
-// would make the failure summary overstate the run in exactly the case the
-// caller is reading it for.
-func TestStreamPages_FailureCountExcludesRejectedItems(t *testing.T) {
-	ac, errBuf := newTestAPIClient(t, pageSeqTransport(
-		firstPageHasMore,
-		func() (*http.Response, error) {
-			return jsonResponse(map[string]interface{}{
-				"code": 0, "msg": "ok",
-				"data": map[string]interface{}{
-					"items": []interface{}{
-						map[string]interface{}{"id": "a"}, map[string]interface{}{"id": "b"},
-						map[string]interface{}{"id": "c"}, map[string]interface{}{"id": "d"},
-						map[string]interface{}{"id": "e"},
-					},
-					"has_more": false,
-				},
-			}), nil
-		}))
-
-	errWriterRefused := errors.New("writer refused the page")
-	page := 0
-	_, _, err := ac.StreamPages(context.Background(), RawApiRequest{
-		Method: "GET", URL: "/open-apis/test", As: "bot",
-	}, func([]interface{}) error {
-		page++
-		if page == 2 {
-			return errWriterRefused
-		}
-		return nil
-	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-	if !errors.Is(err, errWriterRefused) {
-		t.Fatalf("StreamPages() error = %v, want the callback's error", err)
-	}
-	want := "[pagination] streamed 1 pages, 1 total items before the run failed"
-	if !strings.Contains(errBuf.String(), want) {
-		t.Errorf("ErrOut = %q, want it to contain %q — the 5 rejected items must not be counted",
-			errBuf.String(), want)
-	}
-}
-
-// A page whose data carries no array field is fetched and accumulated, but the
-// streaming callback returns before onItems ever sees it — nothing from it
-// reaches stdout. The failure summary answers "how much of my output is real",
-// so counting that page would answer it with a page that produced none.
-//
-// len(results) is 2 here and the emitted count is 1; a test that could not tell
-// them apart would not be testing anything.
-func TestStreamPages_FailureCountExcludesPagesThatEmittedNothing(t *testing.T) {
-	pageWithoutArray := func() (*http.Response, error) {
-		return jsonResponse(map[string]interface{}{
-			"code": 0, "msg": "ok",
-			"data": map[string]interface{}{"has_more": true, "page_token": "tok-3"},
-		}), nil
-	}
-
-	ac, errBuf := newTestAPIClient(t, pageSeqTransport(
-		firstPageHasMore,
-		pageWithoutArray,
-		businessFailure(230027, "user not authorized"),
-	))
-
-	var streamed []interface{}
-	_, _, err := ac.StreamPages(context.Background(), RawApiRequest{
-		Method: "GET", URL: "/open-apis/test", As: "bot",
-	}, func(items []interface{}) error {
-		streamed = append(streamed, items...)
-		return nil
-	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
-
-	if err == nil {
-		t.Fatal("StreamPages() error = nil, want business error from page 3")
-	}
-	if len(streamed) != 1 {
-		t.Fatalf("onItems received %d items, want only page 1's; got %#v", len(streamed), streamed)
-	}
-	want := "[pagination] streamed 1 pages, 1 total items before the run failed"
-	if !strings.Contains(errBuf.String(), want) {
-		t.Errorf("ErrOut = %q, want it to contain %q — page 2 emitted nothing and must not be counted",
-			errBuf.String(), want)
 	}
 }
 
@@ -711,32 +414,158 @@ func TestStreamPages_LaterPageErrorKeepsRequestIdentityWhenOptsOmitsIt(t *testin
 	}
 }
 
-// An HTTP error whose body still says code 0 is the combination that slips past
-// both of the other guards: the business-code block reads success and falls
-// through, and the page is a readable object with a usable code, so only the
-// status branch can catch it.
-func TestPaginateAll_LaterPageHTTPErrorWithZeroCodeIsStillAFailure(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		status  int
-		wantCat errs.Category
-	}{
-		{"500 with code 0", 500, errs.CategoryNetwork},
-		{"404 with code 0", 404, errs.CategoryAPI},
+// A later page exists only because the page before it advertised more data, so
+// one that cannot be read as a page object is not that continuation — ending
+// the loop there would report a partial run as complete. The code field is
+// judged on whether it decodes, not on whether it is present: util.ToFloat64
+// returns (0, false) for anything that is not a number, which is
+// indistinguishable from a real code 0 when only the value is read.
+func TestPaginateAll_LaterPageWithoutUsablePageObjectPropagates(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"JSON null", `null`},
+		{"object with no code field", `{"data":{"items":[]}}`},
+		{"code is null", `{"code":null,"msg":"gateway error"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ac, _ := newTestAPIClient(t, pageSeqTransport(
-				firstPageHasMore, statusResponse(tc.status, `{"code":0,"msg":"ok"}`)))
+				firstPageHasMore, statusResponse(200, tc.body)))
 
 			_, err := ac.PaginateAll(context.Background(), RawApiRequest{
 				Method: "GET", URL: "/open-apis/test", As: "bot",
 			}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
 
 			if err == nil {
-				t.Fatalf("PaginateAll() error = nil, want HTTP %d from page 2 despite code 0", tc.status)
+				t.Fatal("PaginateAll() error = nil, want an unusable page 2 to fail")
+			}
+			p, ok := errs.ProblemOf(err)
+			if !ok {
+				t.Fatalf("errs.ProblemOf(err) = _, false; want a typed problem; err = %T: %v", err, err)
+			}
+			if p.Subtype != errs.SubtypeInvalidResponse {
+				t.Errorf("subtype = %q, want %q", p.Subtype, errs.SubtypeInvalidResponse)
+			}
+		})
+	}
+}
+
+// The business code is consulted first and the HTTP status classifies whatever
+// it leaves behind: a 5xx carrying no code, or one whose body still says code 0.
+//
+// Content-Type decides which layer sees the failure. The SDK decodes only a body
+// it believes is JSON, so a text/html gateway page reaches the loop with its
+// status intact; reporting that as a decode failure would exit 5 where plain
+// `api` exits 4. The fixtures declare Content-Type explicitly rather than taking
+// a helper default, because that default is what once hid this.
+func TestPaginateAll_LaterPageHTTPErrorIsClassifiedByStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantCat     errs.Category
+	}{
+		{"502 JSON without a code", 502, "application/json", `{"msg":"Bad Gateway"}`, errs.CategoryNetwork},
+		{"500 JSON still saying code 0", 500, "application/json", `{"code":0,"msg":"ok"}`, errs.CategoryNetwork},
+		{"404 JSON still saying code 0", 404, "application/json", `{"code":0,"msg":"ok"}`, errs.CategoryAPI},
+		{"502 text/html", 502, "text/html", `<html>Bad Gateway</html>`, errs.CategoryNetwork},
+		{"502 text/plain", 502, "text/plain", `Bad Gateway`, errs.CategoryNetwork},
+		{"502 with no Content-Type", 502, "", `<html>Bad Gateway</html>`, errs.CategoryNetwork},
+		{"404 text/html", 404, "text/html", `<html>Not Found</html>`, errs.CategoryAPI},
+		// 504 is deliberately absent: the SDK maps it to a server timeout inside
+		// DoAPI, so it never reaches this branch and a case for it would pass
+		// whether or not the branch exists.
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ac, _ := newTestAPIClient(t, pageSeqTransport(
+				firstPageHasMore, ctResponse(tc.status, tc.contentType, tc.body)))
+
+			_, err := ac.PaginateAll(context.Background(), RawApiRequest{
+				Method: "GET", URL: "/open-apis/test", As: "bot",
+			}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
+
+			if err == nil {
+				t.Fatalf("PaginateAll() error = nil, want HTTP %d from page 2", tc.status)
 			}
 			if got := errs.CategoryOf(err); got != tc.wantCat {
 				t.Errorf("errs.CategoryOf(err) = %q, want %q", got, tc.wantCat)
+			}
+		})
+	}
+}
+
+// Streaming formats have already written the pages that succeeded, so this line
+// is the only thing that says how much of stdout is real. It counts what onItems
+// accepted, not what the loop fetched: a page the callback refused and a page
+// whose data carries no array field both put nothing on stdout.
+func TestStreamPages_FailureSummaryCountsOnlyWhatWasEmitted(t *testing.T) {
+	fiveItems := func() (*http.Response, error) {
+		items := make([]interface{}, 5)
+		for i := range items {
+			items[i] = map[string]interface{}{"id": "x"}
+		}
+		return jsonResponse(map[string]interface{}{
+			"code": 0, "msg": "ok",
+			"data": map[string]interface{}{"items": items, "has_more": false},
+		}), nil
+	}
+	noArray := func() (*http.Response, error) {
+		return jsonResponse(map[string]interface{}{
+			"code": 0, "msg": "ok",
+			"data": map[string]interface{}{"has_more": true, "page_token": "tok-3"},
+		}), nil
+	}
+	failing := businessFailure(230027, "user not authorized")
+
+	for _, tc := range []struct {
+		name         string
+		pages        []func() (*http.Response, error)
+		refuseOnPage int
+		wantStreamed int
+		wantLine     string
+	}{
+		{
+			name:         "page 2 fails outright",
+			pages:        []func() (*http.Response, error){firstPageHasMore, failing},
+			wantStreamed: 1,
+			wantLine:     "[pagination] streamed 1 pages, 1 total items before the run failed",
+		},
+		{
+			name:         "the writer refuses page 2's five items",
+			pages:        []func() (*http.Response, error){firstPageHasMore, fiveItems},
+			refuseOnPage: 2,
+			wantStreamed: 1,
+			wantLine:     "[pagination] streamed 1 pages, 1 total items before the run failed",
+		},
+		{
+			name:         "page 2 emits nothing, page 3 fails",
+			pages:        []func() (*http.Response, error){firstPageHasMore, noArray, failing},
+			wantStreamed: 1,
+			wantLine:     "[pagination] streamed 1 pages, 1 total items before the run failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ac, errBuf := newTestAPIClient(t, pageSeqTransport(tc.pages...))
+			var streamed []interface{}
+			seen := 0
+			_, _, err := ac.StreamPages(context.Background(), RawApiRequest{
+				Method: "GET", URL: "/open-apis/test", As: "bot",
+			}, func(items []interface{}) error {
+				seen++
+				if seen == tc.refuseOnPage {
+					return errors.New("writer refused the page")
+				}
+				streamed = append(streamed, items...)
+				return nil
+			}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
+
+			if err == nil {
+				t.Fatal("StreamPages() error = nil, want the run to fail")
+			}
+			if len(streamed) != tc.wantStreamed {
+				t.Fatalf("onItems accepted %d items, want %d; got %#v", len(streamed), tc.wantStreamed, streamed)
+			}
+			if !strings.Contains(errBuf.String(), tc.wantLine) {
+				t.Errorf("ErrOut = %q, want it to contain %q", errBuf.String(), tc.wantLine)
 			}
 		})
 	}
