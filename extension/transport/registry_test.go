@@ -22,6 +22,28 @@ type stubProvider struct {
 func (s *stubProvider) Name() string                                   { return s.name }
 func (s *stubProvider) ResolveInterceptor(context.Context) Interceptor { return &stubInterceptor{} }
 
+type stubURLRewriterProvider struct {
+	stubProvider
+	rewriter URLRewriter
+}
+
+func (s *stubURLRewriterProvider) ResolveURLRewriter(context.Context) URLRewriter {
+	return s.rewriter
+}
+
+type stubURLRewriter func(string) string
+
+func (f stubURLRewriter) RewriteURL(rawURL string) string { return f(rawURL) }
+
+type stubDistributionProvider struct {
+	stubProvider
+	config DistributionConfig
+}
+
+func (s *stubDistributionProvider) ResolveDistribution(context.Context) DistributionConfig {
+	return s.config
+}
+
 func TestGetProvider_NilByDefault(t *testing.T) {
 	mu.Lock()
 	provider = nil
@@ -73,5 +95,42 @@ func TestResolveInterceptor_ReturnsNonNil(t *testing.T) {
 	ic := GetProvider().ResolveInterceptor(context.Background())
 	if ic == nil {
 		t.Fatal("expected non-nil Interceptor")
+	}
+}
+
+func TestURLRewriterProviderIsOptional(t *testing.T) {
+	previous := GetProvider()
+	Register(nil)
+	t.Cleanup(func() { Register(previous) })
+
+	p := &stubURLRewriterProvider{
+		stubProvider: stubProvider{name: "rewrite"},
+		rewriter:     stubURLRewriter(func(string) string { return "https://mirror.example.test" }),
+	}
+	Register(p)
+
+	rewriterProvider, ok := GetProvider().(URLRewriterProvider)
+	if !ok {
+		t.Fatalf("registered provider does not implement URLRewriterProvider")
+	}
+	if got := rewriterProvider.ResolveURLRewriter(context.Background()).RewriteURL("https://source.example.test"); got != "https://mirror.example.test" {
+		t.Fatalf("RewriteURL() = %q", got)
+	}
+}
+
+func TestDistributionProviderIsOptional(t *testing.T) {
+	previous := GetProvider()
+	t.Cleanup(func() { Register(previous) })
+	p := &stubDistributionProvider{
+		stubProvider: stubProvider{name: "distribution"},
+		config:       DistributionConfig{ManifestURL: "https://dist.example/manifest.json"},
+	}
+	Register(p)
+	configured, ok := GetProvider().(DistributionProvider)
+	if !ok {
+		t.Fatal("registered provider does not implement DistributionProvider")
+	}
+	if got := configured.ResolveDistribution(context.Background()).ManifestURL; got != p.config.ManifestURL {
+		t.Fatalf("ManifestURL = %q", got)
 	}
 }

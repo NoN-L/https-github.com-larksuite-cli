@@ -6,25 +6,162 @@ package cmdupdate
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/larksuite/cli/errs"
+	exttransport "github.com/larksuite/cli/extension/transport"
 	"github.com/larksuite/cli/internal/cmdutil"
 	"github.com/larksuite/cli/internal/core"
+	"github.com/larksuite/cli/internal/distribution"
 	"github.com/larksuite/cli/internal/output"
 	"github.com/larksuite/cli/internal/selfupdate"
 	"github.com/larksuite/cli/internal/skillscheck"
 )
 
 const runLiveSkillsTestsEnv = "LARKSUITE_CLI_RUN_LIVE_SKILLS_TESTS"
+
+type updateURLRewriteProvider struct{}
+
+func (updateURLRewriteProvider) Name() string { return "test-url-rewrite" }
+
+func (updateURLRewriteProvider) ResolveInterceptor(context.Context) exttransport.Interceptor {
+	return nil
+}
+
+func (updateURLRewriteProvider) ResolveURLRewriter(context.Context) exttransport.URLRewriter {
+	return updateURLRewriter{}
+}
+
+type updateManifestProvider struct{ manifestURL string }
+
+func (p updateManifestProvider) Name() string { return "test-manifest" }
+func (p updateManifestProvider) ResolveInterceptor(context.Context) exttransport.Interceptor {
+	return nil
+}
+func (p updateManifestProvider) ResolveDistribution(context.Context) exttransport.DistributionConfig {
+	return exttransport.DistributionConfig{ManifestURL: p.manifestURL}
+}
+
+func TestManifestCheckAcceptsHTTPAndReportsOpaqueDowngradeTarget(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"schema":1,"version":"older-channel","artifacts":{"skills":{"url":"https://dist.example/skills","checksum":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},%q:{"url":"https://dist.example/binary","checksum":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}`, runtime.GOOS+"-"+runtime.GOARCH)
+	}))
+	defer server.Close()
+	previousProvider := exttransport.GetProvider()
+	previousClient := distribution.DefaultClient
+	previousVersion := currentVersion
+	exttransport.Register(updateManifestProvider{manifestURL: server.URL})
+	distribution.DefaultClient = server.Client()
+	currentVersion = func() string { return "newer-channel" }
+	t.Cleanup(func() {
+		exttransport.Register(previousProvider)
+		distribution.DefaultClient = previousClient
+		currentVersion = previousVersion
+	})
+
+	factory, stdout, _ := newTestFactory(t)
+	err := updateRunWithContext(context.Background(), &UpdateOptions{Factory: factory, JSON: true, Check: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["action"] != "update_available" || got["target_version"] != "older-channel" || got["source"] != "manifest" {
+		t.Fatalf("output = %#v", got)
+	}
+	if _, exists := got["latest_version"]; exists {
+		t.Fatalf("manifest output must not label an arbitrary target as latest: %#v", got)
+	}
+}
+
+func TestClassifyDistributionError(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		category  errs.Category
+		subtype   errs.Subtype
+		retryable bool
+	}{
+		{name: "timeout", err: context.DeadlineExceeded, category: errs.CategoryNetwork, subtype: errs.SubtypeNetworkTimeout, retryable: true},
+		{name: "dns", err: &net.DNSError{Err: "lookup failed", Name: "dist.example"}, category: errs.CategoryNetwork, subtype: errs.SubtypeNetworkDNS, retryable: true},
+		{name: "file IO", err: &os.PathError{Op: "mkdir", Path: "/tmp/config", Err: os.ErrPermission}, category: errs.CategoryInternal, subtype: errs.SubtypeFileIO},
+		{name: "bad archive", err: errors.New("unsupported archive format"), category: errs.CategoryNetwork, subtype: errs.SubtypeNetworkProtocol},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := classifyDistributionError("distribution failed", tt.err)
+			problem, ok := errs.ProblemOf(got)
+			if !ok || problem.Category != tt.category || problem.Subtype != tt.subtype || problem.Retryable != tt.retryable {
+				t.Fatalf("problem = %#v, want category=%q subtype=%q retryable=%v", problem, tt.category, tt.subtype, tt.retryable)
+			}
+			if !errors.Is(got, tt.err) {
+				t.Fatalf("cause %v was not preserved", tt.err)
+			}
+		})
+	}
+}
+
+func TestManifestArtifactProtocolFailureUsesNetworkTaxonomy(t *testing.T) {
+	payload := []byte("not an archive")
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(payload))
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/manifest.json" {
+			_, _ = w.Write(payload)
+			return
+		}
+		artifactURL := server.URL + "/artifact"
+		fmt.Fprintf(w, `{"schema":1,"version":"target","artifacts":{"skills":{"url":%q,"checksum":%q},%q:{"url":%q,"checksum":%q}}}`,
+			artifactURL, digest, distribution.CurrentPlatformKey(), artifactURL, digest)
+	}))
+	defer server.Close()
+
+	previousProvider := exttransport.GetProvider()
+	previousClient := distribution.DefaultClient
+	previousVersion := currentVersion
+	exttransport.Register(updateManifestProvider{manifestURL: server.URL + "/manifest.json"})
+	distribution.DefaultClient = server.Client()
+	currentVersion = func() string { return "current" }
+	t.Cleanup(func() {
+		exttransport.Register(previousProvider)
+		distribution.DefaultClient = previousClient
+		currentVersion = previousVersion
+	})
+
+	factory, stdout, _ := newTestFactory(t)
+	if err := updateRunWithContext(context.Background(), &UpdateOptions{Factory: factory, JSON: true}); err == nil {
+		t.Fatal("update succeeded")
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	problem, _ := got["error"].(map[string]interface{})
+	if problem["type"] != "network" {
+		t.Fatalf("output = %#v", got)
+	}
+}
+
+type updateURLRewriter struct{}
+
+func (updateURLRewriter) RewriteURL(rawURL string) string {
+	return strings.Replace(rawURL, "github.com", "mirror.example.test", 1)
+}
 
 // newTestFactory creates a test factory with minimal config.
 func newTestFactory(t *testing.T) (*cmdutil.Factory, *bytes.Buffer, *bytes.Buffer) {
@@ -907,13 +1044,41 @@ func TestReleaseURL(t *testing.T) {
 	}
 }
 
+func TestUpdateCheckRewritesPresentationURLs(t *testing.T) {
+	previous := exttransport.GetProvider()
+	exttransport.Register(updateURLRewriteProvider{})
+	t.Cleanup(func() { exttransport.Register(previous) })
+
+	f, stdout, _ := newTestFactory(t)
+	cmd := NewCmdUpdate(f)
+	cmd.SetArgs([]string{"--json", "--check"})
+
+	origFetch := fetchLatest
+	fetchLatest = func() (string, error) { return "2.0.0", nil }
+	t.Cleanup(func() { fetchLatest = origFetch })
+	origVersion := currentVersion
+	currentVersion = func() string { return "1.0.0" }
+	t.Cleanup(func() { currentVersion = origVersion })
+	mockDetect(t, selfupdate.DetectResult{Method: selfupdate.InstallNpm, NpmAvailable: true})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("update --check: %v", err)
+	}
+	if got := stdout.String(); !strings.Contains(got, "https://mirror.example.test/larksuite/cli/releases/tag/v2.0.0") || !strings.Contains(got, "https://mirror.example.test/larksuite/cli/blob/main/CHANGELOG.md") {
+		t.Fatalf("presentation URLs were not rewritten:\n%s", got)
+	}
+}
+
 func TestPermissionHint(t *testing.T) {
 	origOS := currentOS
 	defer func() { currentOS = origOS }()
 
 	// Linux + npm: EACCES should produce a hint with npm prefix guidance.
 	currentOS = "linux"
-	hint := permissionHint("EACCES: permission denied, access '/usr/local/lib'", "npm")
+	hint, err := permissionHint(context.Background(), "EACCES: permission denied, access '/usr/local/lib'", "npm")
+	if err != nil {
+		t.Fatalf("permissionHint() error = %v", err)
+	}
 	if !strings.Contains(hint, "npm global prefix") {
 		t.Errorf("expected npm prefix hint on linux, got: %s", hint)
 	}
@@ -922,7 +1087,10 @@ func TestPermissionHint(t *testing.T) {
 	}
 
 	// Linux + pnpm: EACCES should point at pnpm setup, not npm prefix/sudo.
-	pnpmHint := permissionHint("EACCES: permission denied, access '/Users/x/Library/pnpm'", "pnpm")
+	pnpmHint, err := permissionHint(context.Background(), "EACCES: permission denied, access '/home/user/.local/share/pnpm'", "pnpm")
+	if err != nil {
+		t.Fatalf("permissionHint() error = %v", err)
+	}
 	if !strings.Contains(pnpmHint, "pnpm setup") {
 		t.Errorf("expected pnpm setup hint, got: %s", pnpmHint)
 	}
@@ -932,14 +1100,17 @@ func TestPermissionHint(t *testing.T) {
 
 	// Windows: EACCES hint is suppressed (no EACCES on Windows).
 	currentOS = "windows"
-	hint = permissionHint("EACCES: permission denied", "npm")
+	hint, err = permissionHint(context.Background(), "EACCES: permission denied", "npm")
+	if err != nil {
+		t.Fatalf("permissionHint() error = %v", err)
+	}
 	if hint != "" {
 		t.Errorf("expected empty hint on Windows, got: %s", hint)
 	}
 
 	// Non-EACCES error: always empty.
 	currentOS = "linux"
-	if got := permissionHint("some other error", "npm"); got != "" {
+	if got, err := permissionHint(context.Background(), "some other error", "npm"); err != nil || got != "" {
 		t.Errorf("expected empty hint for non-EACCES, got: %s", got)
 	}
 }
