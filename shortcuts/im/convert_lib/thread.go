@@ -48,12 +48,11 @@ const threadRepliesFetchConcurrency = 8
 //     replies would push the running total past totalLimit, its reply slice
 //     is truncated to fit the remaining budget and thread_has_more is set
 //     on its host so consumers know more replies exist server-side. Threads
-//     that arrive past a fully-exhausted budget keep their thread_id on the
-//     host but don't get thread_replies attached (semantically identical to
-//     the pre-existing serial behavior for over-budget threads). The phase
-//     stays single-threaded because ResolveSenderNames writes to the shared
-//     nameCache and FormatMessageItem may trigger merge_forward expansion
-//     that also touches nameCache.
+//     that arrive past a fully-exhausted budget keep their thread_id and the
+//     same incompleteness marker but don't get thread_replies attached. The
+//     phase stays single-threaded because ResolveSenderNames writes to the
+//     shared nameCache and FormatMessageItem may trigger merge_forward
+//     expansion that also touches nameCache.
 //
 // Budget semantics match the pre-existing serial implementation exactly:
 // each thread's actual returned count is what gets deducted from the
@@ -166,11 +165,12 @@ func ExpandThreadRepliesWithResources(runtime *common.RuntimeContext, messages [
 			// Budget already drained by earlier threads — discard this
 			// thread's fetched replies. We over-fetched on the wire (one
 			// of the explicit trade-offs documented on the function), but
-			// the user-visible output remains the same as the serial
-			// implementation, which would never have issued this fetch.
-			// Empty slice (not nil) so the attach loop treats this like
-			// "successfully returned no replies", not "fetch failed".
+			// the reply slice is omitted, but hasMore records that the
+			// invocation did not include this thread's known replies. Empty
+			// slice (not nil) still distinguishes budget omission from a
+			// fetch failure.
 			r.rawReplies = r.rawReplies[:0]
+			r.hasMore = true
 			continue
 		}
 		if len(r.rawReplies) > remaining {
@@ -236,15 +236,15 @@ func ExpandThreadRepliesWithResources(runtime *common.RuntimeContext, messages [
 
 	// Phase 2c: attach the (now name-resolved) replies to their hosts.
 	for i, p := range plans {
+		if results[i].hasMore {
+			p.host["thread_has_more"] = true
+		}
 		replies := preparedReplies[i]
 		if replies == nil {
 			continue
 		}
 		AttachSenderNames(replies, nameCache)
 		p.host["thread_replies"] = replies
-		if results[i].hasMore {
-			p.host["thread_has_more"] = true
-		}
 	}
 }
 
