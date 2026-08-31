@@ -597,6 +597,7 @@ func (c *APIClient) PaginateAll(ctx context.Context, request RawApiRequest, opts
 // and any network error. Use this for streaming formats (ndjson, table, csv).
 func (c *APIClient) StreamPages(ctx context.Context, request RawApiRequest, onItems func([]interface{}) error, opts PaginationOptions) (result interface{}, hasItems bool, err error) {
 	totalItems := 0
+	emittedPages := 0
 	results, loopErr := c.paginateLoop(ctx, request, opts, func(r interface{}) error {
 		resultMap, ok := r.(map[string]interface{})
 		if !ok {
@@ -622,6 +623,7 @@ func (c *APIClient) StreamPages(ctx context.Context, request RawApiRequest, onIt
 			return err
 		}
 		totalItems += len(items)
+		emittedPages++
 		hasItems = true
 		return nil
 	})
@@ -632,12 +634,21 @@ func (c *APIClient) StreamPages(ctx context.Context, request RawApiRequest, onIt
 		// nothing tells them how far it got, which is exactly the question a
 		// partial stdout raises. Reported separately from the success summary
 		// so the two are never mistaken for each other.
+		//
+		// emittedPages, not len(results): a page whose data carries no array
+		// field is fetched and accumulated but never offered to onItems, so it
+		// put nothing on stdout. Counting it here would answer "how much of my
+		// output is real" with a page that produced none.
 		if hasItems {
-			fmt.Fprintf(c.ErrOut, "[pagination] streamed %d pages, %d total items before the run failed\n", len(results), totalItems)
+			fmt.Fprintf(c.ErrOut, "[pagination] streamed %d pages, %d total items before the run failed\n", emittedPages, totalItems)
 		}
 		return nil, false, loopErr
 	}
 
+	// Deliberately still len(results): this line predates this change and reads
+	// as "the run traversed N pages", which is true. Switching it to
+	// emittedPages would alter established output outside the scope of the
+	// failure semantics being fixed here. Unifying the two is a separate call.
 	if hasItems {
 		fmt.Fprintf(c.ErrOut, "[pagination] streamed %d pages, %d total items\n", len(results), totalItems)
 	}

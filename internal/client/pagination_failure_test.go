@@ -604,3 +604,45 @@ func TestStreamPages_FailureCountExcludesRejectedItems(t *testing.T) {
 			errBuf.String(), want)
 	}
 }
+
+// A page whose data carries no array field is fetched and accumulated, but the
+// streaming callback returns before onItems ever sees it — nothing from it
+// reaches stdout. The failure summary answers "how much of my output is real",
+// so counting that page would answer it with a page that produced none.
+//
+// len(results) is 2 here and the emitted count is 1; a test that could not tell
+// them apart would not be testing anything.
+func TestStreamPages_FailureCountExcludesPagesThatEmittedNothing(t *testing.T) {
+	pageWithoutArray := func() (*http.Response, error) {
+		return jsonResponse(map[string]interface{}{
+			"code": 0, "msg": "ok",
+			"data": map[string]interface{}{"has_more": true, "page_token": "tok-3"},
+		}), nil
+	}
+
+	ac, errBuf := newTestAPIClient(t, pageSeqTransport(
+		firstPageHasMore,
+		pageWithoutArray,
+		businessFailure(230027, "user not authorized"),
+	))
+
+	var streamed []interface{}
+	_, _, err := ac.StreamPages(context.Background(), RawApiRequest{
+		Method: "GET", URL: "/open-apis/test", As: "bot",
+	}, func(items []interface{}) error {
+		streamed = append(streamed, items...)
+		return nil
+	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
+
+	if err == nil {
+		t.Fatal("StreamPages() error = nil, want business error from page 3")
+	}
+	if len(streamed) != 1 {
+		t.Fatalf("onItems received %d items, want only page 1's; got %#v", len(streamed), streamed)
+	}
+	want := "[pagination] streamed 1 pages, 1 total items before the run failed"
+	if !strings.Contains(errBuf.String(), want) {
+		t.Errorf("ErrOut = %q, want it to contain %q — page 2 emitted nothing and must not be counted",
+			errBuf.String(), want)
+	}
+}
