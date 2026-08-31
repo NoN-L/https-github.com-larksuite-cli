@@ -4,10 +4,14 @@
 package auth
 
 import (
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/larksuite/cli/errs"
+	"github.com/larksuite/cli/internal/keychain"
 	"github.com/zalando/go-keyring"
 )
 
@@ -18,6 +22,108 @@ func setupStoredTokenTest(t *testing.T) {
 	t.Setenv("LARKSUITE_CLI_DATA_DIR", filepath.Join(root, "data"))
 	t.Setenv("LARKSUITE_CLI_CONFIG_DIR", filepath.Join(root, "config"))
 	keyring.MockInit()
+}
+
+func mustGetStoredToken(t *testing.T, appID, userOpenID string) *StoredUAToken {
+	t.Helper()
+	token, err := GetStoredToken(appID, userOpenID)
+	if err != nil {
+		t.Fatalf("GetStoredToken() error = %v", err)
+	}
+	return token
+}
+
+func requireStoredTokenCorrupt(t *testing.T, err error, sensitiveValues ...string) {
+	t.Helper()
+	var storageErr *errs.InternalError
+	if !errors.As(err, &storageErr) || storageErr.Subtype != errs.SubtypeStorage {
+		t.Fatalf("error = %T %v, want internal/storage", err, err)
+	}
+	if !errors.Is(err, errStoredTokenCorrupt) {
+		t.Fatalf("error = %v, want corrupt-token cause", err)
+	}
+	for _, sensitive := range sensitiveValues {
+		if sensitive != "" && strings.Contains(err.Error(), sensitive) {
+			t.Fatalf("error leaked stored token content %q: %v", sensitive, err)
+		}
+	}
+}
+
+func TestGetStoredTokenDistinguishesMissingFromCorrupt(t *testing.T) {
+	setupStoredTokenTest(t)
+
+	stored, err := GetStoredToken("cli_missing", "ou_missing")
+	if err != nil || stored != nil {
+		t.Fatalf("missing token = (%#v, %v), want (nil, nil)", stored, err)
+	}
+
+	const sensitive = "sensitive-access-token"
+	if err := keychain.Set(keychain.LarkCliService, accountKey("cli_corrupt", "ou_corrupt"),
+		`{"accessToken":"`+sensitive+`"`); err != nil {
+		t.Fatalf("keychain.Set() error = %v", err)
+	}
+	stored, err = GetStoredToken("cli_corrupt", "ou_corrupt")
+	if stored != nil || err == nil {
+		t.Fatalf("corrupt token = (%#v, %v), want (nil, error)", stored, err)
+	}
+	requireStoredTokenCorrupt(t, err, sensitive)
+}
+
+func TestGetStoredTokenRejectsInvalidAccountIdentity(t *testing.T) {
+	setupStoredTokenTest(t)
+
+	tests := []struct {
+		name            string
+		appID           string
+		userOpenID      string
+		record          string
+		sensitiveValues []string
+	}{
+		{
+			name:            "missing app ID",
+			appID:           "cli_missing_app",
+			userOpenID:      "ou_missing_app",
+			record:          `{"userOpenId":"ou_missing_app","accessToken":"access-missing-app"}`,
+			sensitiveValues: []string{"access-missing-app"},
+		},
+		{
+			name:            "missing user open ID",
+			appID:           "cli_missing_user",
+			userOpenID:      "ou_missing_user",
+			record:          `{"appId":"cli_missing_user","refreshToken":"refresh-missing-user"}`,
+			sensitiveValues: []string{"refresh-missing-user"},
+		},
+		{
+			name:       "mismatched app ID",
+			appID:      "cli_expected_app",
+			userOpenID: "ou_expected_app",
+			record: `{"appId":"cli_stored_app","userOpenId":"ou_expected_app",` +
+				`"accessToken":"access-mismatched-app"}`,
+			sensitiveValues: []string{"cli_stored_app", "access-mismatched-app"},
+		},
+		{
+			name:       "mismatched user open ID",
+			appID:      "cli_expected_user",
+			userOpenID: "ou_expected_user",
+			record: `{"appId":"cli_expected_user","userOpenId":"ou_stored_user",` +
+				`"refreshToken":"refresh-mismatched-user"}`,
+			sensitiveValues: []string{"ou_stored_user", "refresh-mismatched-user"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := keychain.Set(keychain.LarkCliService, accountKey(tt.appID, tt.userOpenID),
+				tt.record); err != nil {
+				t.Fatalf("keychain.Set() error = %v", err)
+			}
+			stored, err := GetStoredToken(tt.appID, tt.userOpenID)
+			if stored != nil || err == nil {
+				t.Fatalf("invalid identity token = (%#v, %v), want (nil, error)", stored, err)
+			}
+			requireStoredTokenCorrupt(t, err, tt.sensitiveValues...)
+		})
+	}
 }
 
 func TestStoredTokenGenerationGuard(t *testing.T) {
@@ -88,7 +194,7 @@ func TestStoredTokenGenerationGuard(t *testing.T) {
 		}
 		return err
 	})
-	if current := GetStoredToken(generation0.AppId, generation0.UserOpenId); current != nil {
+	if current := mustGetStoredToken(t, generation0.AppId, generation0.UserOpenId); current != nil {
 		t.Fatalf("stored token = %#v, want removed", current)
 	}
 }
