@@ -95,6 +95,36 @@ func TestFormatMessageItem(t *testing.T) {
 	}
 }
 
+func TestFormatMessageItemPreservesSyncToChatInfo(t *testing.T) {
+	info := map[string]interface{}{
+		"type":               float64(1),
+		"thread_id":          "omt_origin",
+		"related_message_id": "om_source",
+		"future_field":       "preserved",
+	}
+	got := FormatMessageItem(map[string]interface{}{
+		"message_id":        "om_current",
+		"msg_type":          "text",
+		"sync_to_chat_info": info,
+	}, nil)
+	gotInfo, ok := got["sync_to_chat_info"].(map[string]interface{})
+	if !ok || len(gotInfo) != len(info) {
+		t.Fatalf("FormatMessageItem() sync_to_chat_info = %#v, want %#v", got["sync_to_chat_info"], info)
+	}
+	for key, want := range info {
+		if gotInfo[key] != want {
+			t.Fatalf("FormatMessageItem() sync_to_chat_info[%q] = %#v, want %#v", key, gotInfo[key], want)
+		}
+	}
+}
+
+func TestFormatMessageItemOmitsMissingSyncToChatInfo(t *testing.T) {
+	got := FormatMessageItem(map[string]interface{}{"message_id": "om_legacy", "msg_type": "text"}, nil)
+	if _, ok := got["sync_to_chat_info"]; ok {
+		t.Fatalf("sync_to_chat_info = %#v, want omitted", got["sync_to_chat_info"])
+	}
+}
+
 func TestFormatMessageItem_UpdateTime_Present(t *testing.T) {
 	raw := map[string]interface{}{
 		"msg_type":    "text",
