@@ -10,9 +10,11 @@ import (
 	"strings"
 
 	"github.com/larksuite/cli/internal/affordance"
+	"github.com/larksuite/cli/internal/apicatalog"
 	"github.com/larksuite/cli/internal/cmdmeta"
 	"github.com/larksuite/cli/internal/cmdutil"
 	"github.com/larksuite/cli/internal/meta"
+	"github.com/larksuite/cli/internal/registry"
 	"github.com/larksuite/cli/internal/skillref"
 	"github.com/spf13/cobra"
 )
@@ -144,13 +146,26 @@ func setMethodHelpData(cmd *cobra.Command, service, methodID, schemaPath, params
 // affordance.SkillStatPath), so a typo or a build without embedded skills never
 // prints a `skills read` that cannot be opened.
 func PrepareMethodHelp(cmd *cobra.Command, skillFS fs.FS) bool {
-	return PrepareMethodHelpWithReferences(cmd, skillFS, nil)
+	return PrepareMethodHelpCatalog(defaultAPICatalog(), cmd, skillFS)
 }
 
 // PrepareMethodHelpWithReferences is PrepareMethodHelp with a build-local
 // canonical-to-runtime skill projection.
 func PrepareMethodHelpWithReferences(cmd *cobra.Command, skillFS fs.FS, references *skillref.Resolver) bool {
-	return prepareMethodHelp(cmd, skillFS, references, nil)
+	return PrepareMethodHelpWithReferencesCatalog(defaultAPICatalog(), cmd, skillFS, references)
+}
+
+// PrepareMethodHelpCatalog is PrepareMethodHelp using the catalog that built
+// cmd. Catalog-aware callers should use this form so irregular command-form
+// mappings remain authoritative.
+func PrepareMethodHelpCatalog(catalog apicatalog.Catalog, cmd *cobra.Command, skillFS fs.FS) bool {
+	return PrepareMethodHelpWithReferencesCatalog(catalog, cmd, skillFS, nil)
+}
+
+// PrepareMethodHelpWithReferencesCatalog is PrepareMethodHelpWithReferences
+// using the catalog that built cmd.
+func PrepareMethodHelpWithReferencesCatalog(catalog apicatalog.Catalog, cmd *cobra.Command, skillFS fs.FS, references *skillref.Resolver) bool {
+	return prepareMethodHelp(catalog, cmd, skillFS, references, nil)
 }
 
 // PrepareMethodHelpWithProjection is PrepareMethodHelpWithReferences with the
@@ -163,10 +178,23 @@ func PrepareMethodHelpWithProjection(
 	references *skillref.Resolver,
 	canReferenceSchema func() bool,
 ) bool {
-	return prepareMethodHelp(cmd, skillFS, references, canReferenceSchema)
+	return PrepareMethodHelpWithProjectionCatalog(defaultAPICatalog(), cmd, skillFS, references, canReferenceSchema)
+}
+
+// PrepareMethodHelpWithProjectionCatalog is PrepareMethodHelpWithProjection
+// using the catalog that built cmd.
+func PrepareMethodHelpWithProjectionCatalog(
+	catalog apicatalog.Catalog,
+	cmd *cobra.Command,
+	skillFS fs.FS,
+	references *skillref.Resolver,
+	canReferenceSchema func() bool,
+) bool {
+	return prepareMethodHelp(catalog, cmd, skillFS, references, canReferenceSchema)
 }
 
 func prepareMethodHelp(
+	catalog apicatalog.Catalog,
 	cmd *cobra.Command,
 	skillFS fs.FS,
 	references *skillref.Resolver,
@@ -186,7 +214,7 @@ func prepareMethodHelp(
 	writeRisk(&b, cmd)
 
 	var skills []string
-	if raw, ok := affordanceRaw(cmd); ok {
+	if raw, ok := affordanceRaw(catalog, cmd); ok {
 		if a, ok := (meta.Method{Affordance: raw}).ParsedAffordance(); ok {
 			if block := renderAffordanceValue(a); block != "" {
 				b.WriteString("\n\n")
@@ -224,16 +252,29 @@ func prepareMethodHelp(
 // (replaced, not merged) so tips never render twice. Authoring a ### Tips block
 // therefore silently retires that shortcut's Go Tips — consolidate into one.
 func PrepareShortcutHelp(cmd *cobra.Command, skillFS fs.FS) bool {
-	return PrepareShortcutHelpWithReferences(cmd, skillFS, nil)
+	return PrepareShortcutHelpCatalog(defaultAPICatalog(), cmd, skillFS)
 }
 
 // PrepareShortcutHelpWithReferences is PrepareShortcutHelp with a build-local
 // canonical-to-runtime skill projection.
 func PrepareShortcutHelpWithReferences(cmd *cobra.Command, skillFS fs.FS, references *skillref.Resolver) bool {
+	return PrepareShortcutHelpWithReferencesCatalog(defaultAPICatalog(), cmd, skillFS, references)
+}
+
+// PrepareShortcutHelpCatalog is PrepareShortcutHelp using the catalog that
+// built cmd. Catalog-aware callers should use this form so irregular
+// command-form mappings remain authoritative.
+func PrepareShortcutHelpCatalog(catalog apicatalog.Catalog, cmd *cobra.Command, skillFS fs.FS) bool {
+	return PrepareShortcutHelpWithReferencesCatalog(catalog, cmd, skillFS, nil)
+}
+
+// PrepareShortcutHelpWithReferencesCatalog is
+// PrepareShortcutHelpWithReferences using the catalog that built cmd.
+func PrepareShortcutHelpWithReferencesCatalog(catalog apicatalog.Catalog, cmd *cobra.Command, skillFS fs.FS, references *skillref.Resolver) bool {
 	if src, _ := cmdmeta.SourceOf(cmd); src != cmdmeta.SourceShortcut {
 		return false
 	}
-	raw, ok := affordanceRaw(cmd)
+	raw, ok := affordanceRaw(catalog, cmd)
 	if !ok {
 		return false
 	}
@@ -342,19 +383,40 @@ var affordanceLookup = affordance.For
 // RenderAffordanceForCmd renders a method command's affordance block, or "" when
 // it carries none.
 func RenderAffordanceForCmd(cmd *cobra.Command) string {
-	raw, ok := affordanceRaw(cmd)
+	return RenderAffordanceForCmdCatalog(defaultAPICatalog(), cmd)
+}
+
+// RenderAffordanceForCmdCatalog renders a method command using command-form
+// mappings from the catalog that built it.
+func RenderAffordanceForCmdCatalog(catalog apicatalog.Catalog, cmd *cobra.Command) string {
+	raw, ok := affordanceRaw(catalog, cmd)
 	if !ok {
 		return ""
 	}
 	return renderAffordance(meta.Method{Affordance: raw})
 }
 
-func affordanceRaw(cmd *cobra.Command) (json.RawMessage, bool) {
+// defaultAPICatalog resolves the immutable catalog committed with this binary.
+// Compatibility wrappers intentionally collapse snapshot failures to an empty
+// catalog: help remains available, but emits no mapping-dependent guidance.
+func defaultAPICatalog() apicatalog.Catalog {
+	snapshot, err := registry.OpenSnapshot()
+	if err != nil {
+		return apicatalog.Catalog{}
+	}
+	catalog, err := snapshot.FullCatalog()
+	if err != nil {
+		return apicatalog.Catalog{}
+	}
+	return catalog
+}
+
+func affordanceRaw(catalog apicatalog.Catalog, cmd *cobra.Command) (json.RawMessage, bool) {
 	service, methodID, ok := cmdmeta.AffordanceRef(cmd)
 	if !ok {
 		return nil, false
 	}
-	return affordanceLookup(service, methodID)
+	return affordanceLookup(catalog, service, methodID)
 }
 
 // renderAffordance renders a method's affordance as a help block, or "" when it

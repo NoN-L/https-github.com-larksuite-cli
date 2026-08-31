@@ -19,11 +19,13 @@ import (
 	"testing"
 
 	"github.com/larksuite/cli/extension/command"
+	"github.com/larksuite/cli/internal/apicatalog"
 	larkauth "github.com/larksuite/cli/internal/auth"
 	"github.com/larksuite/cli/internal/cmdutil"
 	"github.com/larksuite/cli/internal/commandhost"
 	"github.com/larksuite/cli/internal/core"
 	"github.com/larksuite/cli/internal/httpmock"
+	"github.com/larksuite/cli/internal/meta"
 	"github.com/larksuite/cli/internal/output"
 	"github.com/larksuite/cli/internal/recovery"
 	"github.com/larksuite/cli/internal/registry"
@@ -34,6 +36,19 @@ import (
 
 type failWriter struct{}
 
+func authTestCatalog(t *testing.T) apicatalog.Catalog {
+	t.Helper()
+	snapshot, err := registry.OpenSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := snapshot.FullCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalog
+}
+
 func (failWriter) Write([]byte) (int, error) {
 	return 0, errors.New("write failed")
 }
@@ -41,8 +56,9 @@ func (failWriter) Write([]byte) (int, error) {
 // builtinResolver resolves domains from the built-in shortcut set. Tests that
 // are not specifically about external command sets assert against exactly what
 // a distribution built without cmd.WithCommandSets sees.
-func builtinResolver() domainResolver {
-	return newDomainResolver(shortcuts.AllShortcuts())
+func builtinResolver(t *testing.T) domainResolver {
+	t.Helper()
+	return newDomainResolver(authTestCatalog(t), shortcuts.AllShortcuts())
 }
 
 type businessArgs struct {
@@ -155,25 +171,25 @@ func TestShortcutSupportsIdentity_BotOnly(t *testing.T) {
 }
 
 func TestCompleteDomain(t *testing.T) {
-	want := builtinResolver().sorted("")
+	want := builtinResolver(t).sorted("")
 	if len(want) == 0 {
 		t.Skip("no from_meta data available")
 	}
 
 	// Complete from empty prefix
-	completions := builtinResolver().complete("", "")
+	completions := builtinResolver(t).complete("", "")
 	if len(completions) == 0 {
 		t.Fatal("expected completions for empty prefix")
 	}
 	if !reflect.DeepEqual(completions, want) {
 		t.Errorf("complete() = %v, want %v", completions, want)
 	}
-	if !slices.Contains(builtinResolver().complete("not", ""), "note") {
+	if !slices.Contains(builtinResolver(t).complete("not", ""), "note") {
 		t.Error("complete() omitted shortcut-only note domain")
 	}
 
 	// Complete with partial prefix
-	completions = builtinResolver().complete("cal", "")
+	completions = builtinResolver(t).complete("cal", "")
 	for _, c := range completions {
 		if c != "calendar" && c[:3] != "cal" {
 			t.Errorf("unexpected completion %q for prefix 'cal'", c)
@@ -182,13 +198,13 @@ func TestCompleteDomain(t *testing.T) {
 }
 
 func TestCompleteDomain_CommaSeparated(t *testing.T) {
-	projects := registry.ListFromMetaProjects()
+	projects := testCatalogServiceNames(t)
 	if len(projects) == 0 {
 		t.Skip("no from_meta data available")
 	}
 
 	// After a comma, should complete the next segment
-	completions := builtinResolver().complete("calendar,", "")
+	completions := builtinResolver(t).complete("calendar,", "")
 	for _, c := range completions {
 		if c[:9] != "calendar," {
 			t.Errorf("expected 'calendar,' prefix, got %q", c)
@@ -197,13 +213,13 @@ func TestCompleteDomain_CommaSeparated(t *testing.T) {
 }
 
 func TestAllKnownDomains(t *testing.T) {
-	domains := builtinResolver().allKnown("")
+	domains := builtinResolver(t).allKnown("")
 	if len(domains) == 0 {
 		t.Fatal("expected non-empty known domains")
 	}
 
 	// Should include from_meta projects
-	for _, p := range registry.ListFromMetaProjects() {
+	for _, p := range testCatalogServiceNames(t) {
 		if !domains[p] {
 			t.Errorf("expected from_meta project %q in known domains", p)
 		}
@@ -211,7 +227,7 @@ func TestAllKnownDomains(t *testing.T) {
 }
 
 func TestSortedKnownDomains(t *testing.T) {
-	sorted := builtinResolver().sorted("")
+	sorted := builtinResolver(t).sorted("")
 	if len(sorted) == 0 {
 		t.Fatal("expected non-empty sorted domains")
 	}
@@ -221,7 +237,7 @@ func TestSortedKnownDomains(t *testing.T) {
 	}
 
 	// Should match allKnownDomains
-	known := builtinResolver().allKnown("")
+	known := builtinResolver(t).allKnown("")
 	if len(sorted) != len(known) {
 		t.Errorf("sorted (%d) and known (%d) length mismatch", len(sorted), len(known))
 	}
@@ -247,7 +263,7 @@ func TestShortcutDomainsHaveDescriptions(t *testing.T) {
 }
 
 func TestGetDomainMetadataIncludesNote(t *testing.T) {
-	for _, domain := range builtinResolver().metadata("zh", "") {
+	for _, domain := range builtinResolver(t).metadata("zh", "") {
 		if domain.Name == "note" {
 			return
 		}
@@ -256,12 +272,12 @@ func TestGetDomainMetadataIncludesNote(t *testing.T) {
 }
 
 func TestCollectScopesForDomains(t *testing.T) {
-	projects := registry.ListFromMetaProjects()
+	projects := testCatalogServiceNames(t)
 	if len(projects) == 0 {
 		t.Skip("no from_meta data available")
 	}
 
-	scopes := builtinResolver().scopesFor([]string{"calendar"}, "user", "")
+	scopes := builtinResolver(t).scopesFor([]string{"calendar"}, "user", "")
 	if len(scopes) == 0 {
 		t.Fatal("expected non-empty scopes for calendar domain")
 	}
@@ -272,7 +288,7 @@ func TestCollectScopesForDomains(t *testing.T) {
 	}
 
 	// Should include at least the API scopes
-	apiScopes := registry.CollectScopesForProjects([]string{"calendar"}, "user")
+	apiScopes := registry.CollectScopesForProjects(authTestCatalog(t), []string{"calendar"}, "user")
 	for _, s := range apiScopes {
 		found := false
 		for _, cs := range scopes {
@@ -288,21 +304,58 @@ func TestCollectScopesForDomains(t *testing.T) {
 }
 
 func TestCollectScopesForDomains_NonexistentDomain(t *testing.T) {
-	scopes := builtinResolver().scopesFor([]string{"nonexistent_domain_xyz"}, "user", "")
+	scopes := builtinResolver(t).scopesFor([]string{"nonexistent_domain_xyz"}, "user", "")
 	if len(scopes) != 0 {
 		t.Errorf("expected empty scopes for nonexistent domain, got %d", len(scopes))
 	}
 }
 
+func TestLoginHelpersUseInjectedAPICatalog(t *testing.T) {
+	const (
+		serviceName   = "catalog_fixture_domain"
+		serviceTitle  = "Injected Catalog Title"
+		serviceDetail = "Injected Catalog Description"
+		serviceScope  = "catalog:fixture:read"
+	)
+	service := meta.ServiceFromMap(map[string]interface{}{
+		"name":        serviceName,
+		"title":       serviceTitle,
+		"description": serviceDetail,
+		"resources": map[string]interface{}{
+			"files": map[string]interface{}{"methods": map[string]interface{}{
+				"list": map[string]interface{}{
+					"httpMethod":   "GET",
+					"accessTokens": []interface{}{"user"},
+					"scopes":       []interface{}{serviceScope},
+				},
+			}},
+		},
+	})
+	catalog := apicatalog.New(apicatalog.SourceEmbedded, []meta.Service{service})
+	resolver := newDomainResolver(catalog, nil)
+
+	if got := resolver.complete("", ""); !slices.Equal(got, []string{serviceName}) {
+		t.Fatalf("completion = %v, want [%s]", got, serviceName)
+	}
+	if scopes := resolver.scopesFor([]string{serviceName}, "user", ""); !slices.Contains(scopes, serviceScope) {
+		t.Fatalf("scopes %v do not include injected catalog scope", scopes)
+	}
+	metadata := resolver.metadata("en", "")
+	wantMetadata := []domainMeta{{Name: serviceName, Title: serviceTitle, Description: serviceDetail}}
+	if !slices.Equal(metadata, wantMetadata) {
+		t.Fatalf("metadata = %#v, want %#v", metadata, wantMetadata)
+	}
+}
+
 func TestGetDomainMetadata_IncludesFromMeta(t *testing.T) {
-	domains := builtinResolver().metadata("zh", "")
+	domains := builtinResolver(t).metadata("zh", "")
 	nameSet := make(map[string]bool)
 	for _, dm := range domains {
 		nameSet[dm.Name] = true
 	}
 
 	// from_meta projects must be present
-	for _, p := range registry.ListFromMetaProjects() {
+	for _, p := range testCatalogServiceNames(t) {
 		if !nameSet[p] {
 			t.Errorf("from_meta project %q missing from getDomainMetadata", p)
 		}
@@ -310,7 +363,7 @@ func TestGetDomainMetadata_IncludesFromMeta(t *testing.T) {
 }
 
 func TestGetDomainMetadataIncludesAuthorizableShortcutDomains(t *testing.T) {
-	domains := builtinResolver().metadata("zh", "")
+	domains := builtinResolver(t).metadata("zh", "")
 	nameSet := make(map[string]bool)
 	for _, dm := range domains {
 		nameSet[dm.Name] = true
@@ -331,11 +384,11 @@ func TestExternalShortcutScopesParticipateInAuthDomainResolution(t *testing.T) {
 		Service: "im", Command: "+business-auth", AuthTypes: []string{"user"},
 		UserScopes: []string{"im:business.scope:read"},
 	}}
-	domains := newDomainResolver(registered).allKnown("")
+	domains := newDomainResolver(authTestCatalog(t), registered).allKnown("")
 	if !domains["im"] {
 		t.Fatal("external shortcut domain is missing from auth domains")
 	}
-	scopes := newDomainResolver(registered).scopesFor([]string{"im"}, "user", "")
+	scopes := newDomainResolver(authTestCatalog(t), registered).scopesFor([]string{"im"}, "user", "")
 	if !slices.Contains(scopes, "im:business.scope:read") {
 		t.Fatalf("external shortcut scope is missing: %v", scopes)
 	}
@@ -378,10 +431,10 @@ func TestCompiledBusinessScopesReachLoginDomainResolution(t *testing.T) {
 
 	// Guard against a false positive: the scope must be absent from the
 	// built-in set, or this test would pass without the snapshot arriving.
-	if builtin := builtinResolver().scopesFor([]string{"im"}, "user", ""); slices.Contains(builtin, businessScope) {
+	if builtin := builtinResolver(t).scopesFor([]string{"im"}, "user", ""); slices.Contains(builtin, businessScope) {
 		t.Fatalf("%q is a built-in im scope, so it cannot prove the snapshot arrived", businessScope)
 	}
-	if scopes := newDomainResolver(registered).scopesFor([]string{"im"}, "user", ""); !slices.Contains(scopes, businessScope) {
+	if scopes := newDomainResolver(authTestCatalog(t), registered).scopesFor([]string{"im"}, "user", ""); !slices.Contains(scopes, businessScope) {
 		t.Fatalf("compiled business scope %q never reached domain resolution: %v", businessScope, scopes)
 	}
 }
@@ -398,8 +451,8 @@ func TestEachLoginBuildResolvesAgainstItsOwnSnapshot(t *testing.T) {
 		UserScopes: []string{businessScope},
 	})
 
-	first := newDomainResolver(withBusiness)
-	second := newDomainResolver(shortcuts.AllShortcuts())
+	first := newDomainResolver(authTestCatalog(t), withBusiness)
+	second := newDomainResolver(authTestCatalog(t), shortcuts.AllShortcuts())
 
 	if scopes := first.scopesFor([]string{"im"}, "user", core.BrandFeishu); !slices.Contains(scopes, businessScope) {
 		t.Fatalf("first build lost its own business scope %q: %v", businessScope, scopes)
@@ -420,8 +473,9 @@ func TestLoginHelpListsDomainsFromTheGivenSnapshot(t *testing.T) {
 	f, _, _, _ := cmdutil.TestFactory(t, &core.CliConfig{
 		AppID: "test-app", AppSecret: "test-secret", Brand: core.BrandFeishu,
 	})
+	f.APICatalog = authTestCatalog(t)
 	usage := newCmdAuthLogin(f, nil, registered).Flag("domain").Usage
-	for _, want := range newDomainResolver(registered).sorted(core.BrandFeishu) {
+	for _, want := range newDomainResolver(authTestCatalog(t), registered).sorted(core.BrandFeishu) {
 		if !strings.Contains(usage, want) {
 			t.Fatalf("--domain usage omits %q resolved from the snapshot:\n%s", want, usage)
 		}
@@ -433,9 +487,9 @@ func TestLoginHelpListsDomainsFromTheGivenSnapshot(t *testing.T) {
 // accepting those, matching main: selecting a scope-less domain fails later
 // with "no matching scopes found" instead of "unknown domain".
 func TestGetDomainMetadataMatchesAllKnownDomainsMinusScopeless(t *testing.T) {
-	metadata := builtinResolver().metadata("zh", "")
-	known := builtinResolver().allKnown("")
-	scopeless := builtinResolver().scopeless()
+	metadata := builtinResolver(t).metadata("zh", "")
+	known := builtinResolver(t).allKnown("")
+	scopeless := builtinResolver(t).scopeless()
 	if len(scopeless) == 0 {
 		t.Fatal("expected at least one scope-less domain (event) to exercise the filter")
 	}
@@ -457,11 +511,11 @@ func TestGetDomainMetadataMatchesAllKnownDomainsMinusScopeless(t *testing.T) {
 // passes domain validation and fails later on scope resolution, not with
 // "unknown domain".
 func TestScopelessDomainStaysAddressableViaDomainFlag(t *testing.T) {
-	known := builtinResolver().allKnown("")
+	known := builtinResolver(t).allKnown("")
 	if !known["event"] {
 		t.Fatal("event must remain in allKnownDomains to match main behavior")
 	}
-	if scopes := builtinResolver().scopesFor([]string{"event"}, "user", ""); len(scopes) != 0 {
+	if scopes := builtinResolver(t).scopesFor([]string{"event"}, "user", ""); len(scopes) != 0 {
 		t.Fatalf("event scopes = %v, want none", scopes)
 	}
 }
@@ -469,12 +523,13 @@ func TestScopelessDomainStaysAddressableViaDomainFlag(t *testing.T) {
 func TestAuthLoginHelpMatchesKnownDomains(t *testing.T) {
 	t.Setenv("LARKSUITE_CLI_CONFIG_DIR", t.TempDir())
 	factory, _, _, _ := cmdutil.TestFactory(t, &core.CliConfig{})
+	factory.APICatalog = authTestCatalog(t)
 	login := NewCmdAuthLogin(factory, nil)
 	domainFlag := login.Flags().Lookup("domain")
 	if domainFlag == nil {
 		t.Fatal("auth login --domain flag is missing")
 	}
-	names := builtinResolver().sorted("")
+	names := builtinResolver(t).sorted("")
 	want := "available: " + strings.Join(names, ", ") + ", all"
 	if !strings.Contains(domainFlag.Usage, want) {
 		t.Fatalf("domain help = %q, want %q", domainFlag.Usage, want)
@@ -482,7 +537,7 @@ func TestAuthLoginHelpMatchesKnownDomains(t *testing.T) {
 }
 
 func TestGetDomainMetadata_Sorted(t *testing.T) {
-	domains := builtinResolver().metadata("zh", "")
+	domains := builtinResolver(t).metadata("zh", "")
 	for i := 1; i < len(domains); i++ {
 		if domains[i].Name < domains[i-1].Name {
 			t.Errorf("not sorted: %q before %q", domains[i-1].Name, domains[i].Name)
@@ -491,7 +546,7 @@ func TestGetDomainMetadata_Sorted(t *testing.T) {
 }
 
 func TestGetDomainMetadata_HasTitleAndDescription(t *testing.T) {
-	domains := builtinResolver().metadata("zh", "")
+	domains := builtinResolver(t).metadata("zh", "")
 	for _, dm := range domains {
 		if dm.Title == "" {
 			t.Errorf("domain %q has empty Title", dm.Name)
@@ -510,12 +565,12 @@ func TestGetDomainMetadata_HasTitleAndDescription(t *testing.T) {
 // way. Asserting on the registry getters checks the config itself, before any
 // fallback can paper over the gap.
 //
-// EmbeddedServicesTyped is the overlay-free parse, so this stays deterministic
-// whatever ~/.lark-cli/cache/remote_meta.json happens to hold on the machine.
-// A domain that only ever arrives via remote overlay is out of reach here.
+// authTestCatalog opens only the embedded snapshot, so this stays deterministic
+// regardless of any runtime metadata cache on the machine. A domain that only
+// ever arrives from a runtime source is intentionally out of reach here.
 func TestEveryRegisteredDomain_HasBilingualDescription(t *testing.T) {
 	origin := make(map[string]string) // domain name → where it is registered
-	for _, svc := range registry.EmbeddedServicesTyped() {
+	for _, svc := range authTestCatalog(t).Services() {
 		origin[svc.Name] = "embedded API meta"
 	}
 	for _, sc := range shortcuts.AllShortcuts() {
@@ -553,7 +608,7 @@ func TestAuthLoginRun_NonTerminal_NoFlags_RejectsWithHint(t *testing.T) {
 	})
 	// TestFactory has IsTerminal=false by default
 	opts := &LoginOptions{Factory: f, Ctx: context.Background()}
-	err := authLoginRun(opts, builtinResolver())
+	err := authLoginRun(opts, builtinResolver(t))
 	if err == nil {
 		t.Fatal("expected error for non-terminal without flags")
 	}
@@ -602,7 +657,7 @@ func TestGenericUserAuthorizationStartCommandPassesLoginValidation(t *testing.T)
 		Recommend: true,
 		NoWait:    true,
 		JSON:      true,
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err != nil {
 		t.Fatalf("generic recovery start command failed before returning a verification URL: %v", err)
 	}
@@ -954,7 +1009,7 @@ func TestAuthLoginRun_MissingRequestedScopeAlignsWithLoginSuccess(t *testing.T) 
 		Factory: f,
 		Ctx:     context.Background(),
 		Scope:   "im:message:send",
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1071,7 +1126,7 @@ func TestAuthLoginRun_DeviceCodeUsesCachedRequestedScopes(t *testing.T) {
 		Ctx:     context.Background(),
 		Scope:   "im:message:send",
 		NoWait:  true,
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err != nil {
 		t.Fatalf("no-wait authLoginRun() error = %v", err)
 	}
@@ -1086,7 +1141,7 @@ func TestAuthLoginRun_DeviceCodeUsesCachedRequestedScopes(t *testing.T) {
 		Factory:    f,
 		Ctx:        context.Background(),
 		DeviceCode: "device-code",
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err != nil {
 		t.Fatalf("device-code authLoginRun() error = %v", err)
 	}
@@ -1159,7 +1214,7 @@ func TestAuthLoginRun_DeviceCodeTokenNilCleansScopeCache(t *testing.T) {
 		Factory:    f,
 		Ctx:        context.Background(),
 		DeviceCode: "device-code",
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err == nil {
 		t.Fatal("expected error for nil token")
 	}
@@ -1212,7 +1267,7 @@ func TestAuthLoginRun_JSONAbort_StdoutEventOnly_StderrEmpty(t *testing.T) {
 		Ctx:     context.Background(),
 		Scope:   "im:message:send",
 		JSON:    true,
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err == nil {
 		t.Fatal("expected error for aborted authorization")
 	}
@@ -1280,7 +1335,7 @@ func TestAuthLoginRun_JSONWriteFailure_NoWaitReturnsWriterError(t *testing.T) {
 		Scope:   "im:message:send",
 		NoWait:  true,
 		JSON:    true,
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1315,7 +1370,7 @@ func TestAuthLoginRun_NoWaitJSONHintIncludesRawURLGuidance(t *testing.T) {
 		Ctx:     context.Background(),
 		Scope:   "im:message:send",
 		NoWait:  true,
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err != nil {
 		t.Fatalf("authLoginRun() error = %v", err)
 	}
@@ -1401,7 +1456,7 @@ func TestAuthLoginRun_NoWaitJSONHintPreservesExplicitProfile(t *testing.T) {
 		Scope:   "im:message:send",
 		NoWait:  true,
 		JSON:    true,
-	}, builtinResolver()); err != nil {
+	}, builtinResolver(t)); err != nil {
 		t.Fatalf("authLoginRun() error = %v", err)
 	}
 
@@ -1457,7 +1512,7 @@ func TestAuthLoginRun_JSONWriteFailure_DeviceAuthorizationReturnsWriterError(t *
 		Ctx:     ctx,
 		Scope:   "im:message:send",
 		JSON:    true,
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1494,7 +1549,7 @@ func TestAuthLoginRun_JSONDeviceAuthorizationAgentHintIncludesRawURLGuidance(t *
 		Ctx:     ctx,
 		Scope:   "im:message:send",
 		JSON:    true,
-	}, builtinResolver())
+	}, builtinResolver(t))
 	if err == nil {
 		t.Fatal("expected error from cancelled context")
 	}
@@ -1530,7 +1585,7 @@ func TestAuthLoginRun_JSONDeviceAuthorizationAgentHintIncludesRawURLGuidance(t *
 }
 
 func TestGetDomainMetadata_ExcludesEvent(t *testing.T) {
-	domains := builtinResolver().metadata("zh", "")
+	domains := builtinResolver(t).metadata("zh", "")
 	for _, dm := range domains {
 		if dm.Name == "event" {
 			t.Error("event should not appear in interactive domain list")
@@ -1539,7 +1594,7 @@ func TestGetDomainMetadata_ExcludesEvent(t *testing.T) {
 }
 
 func TestAllKnownDomains_ExcludesAuthDomainChildren(t *testing.T) {
-	domains := builtinResolver().allKnown("")
+	domains := builtinResolver(t).allKnown("")
 	if domains["whiteboard"] {
 		t.Error("whiteboard should not appear in known auth domains (it has auth_domain=docs)")
 	}
@@ -1549,7 +1604,7 @@ func TestAllKnownDomains_ExcludesAuthDomainChildren(t *testing.T) {
 }
 
 func TestCollectScopesForDomains_ExpandsAuthDomainChildren(t *testing.T) {
-	scopes := builtinResolver().scopesFor([]string{"docs"}, "user", "")
+	scopes := builtinResolver(t).scopesFor([]string{"docs"}, "user", "")
 	// docs domain should include whiteboard shortcut scopes (board:whiteboard:*)
 	found := false
 	for _, s := range scopes {
@@ -1559,12 +1614,12 @@ func TestCollectScopesForDomains_ExpandsAuthDomainChildren(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("builtinResolver().scopesFor([docs]) should include whiteboard scopes (board:whiteboard:*)")
+		t.Error("builtinResolver(t).scopesFor([docs]) should include whiteboard scopes (board:whiteboard:*)")
 	}
 }
 
 func TestGetDomainMetadata_ExcludesAuthDomainChildren(t *testing.T) {
-	domains := builtinResolver().metadata("zh", "")
+	domains := builtinResolver(t).metadata("zh", "")
 	for _, dm := range domains {
 		if dm.Name == "whiteboard" {
 			t.Error("whiteboard should not appear in interactive domain list (has auth_domain=docs)")
@@ -1594,7 +1649,7 @@ func TestBatchExcludedScopes_ContainsSendAsUser(t *testing.T) {
 }
 
 func TestFilterBatchExcludedScopes_OnImDomainSet(t *testing.T) {
-	raw := builtinResolver().scopesFor([]string{"im"}, "user", "")
+	raw := builtinResolver(t).scopesFor([]string{"im"}, "user", "")
 	if !slices.Contains(raw, "im:message.send_as_user") {
 		t.Fatal("precondition: im domain set must contain im:message.send_as_user (on-demand grant source intact)")
 	}
@@ -1631,7 +1686,7 @@ func TestAuthLoginRun_BatchExcludesSendAsUser(t *testing.T) {
 	if err := authLoginRun(&LoginOptions{
 		Factory: f, Ctx: context.Background(),
 		Domains: []string{"im"}, NoWait: true, JSON: true,
-	}, builtinResolver()); err != nil {
+	}, builtinResolver(t)); err != nil {
 		t.Fatalf("authLoginRun --domain im: %v", err)
 	}
 	scope := extractScope(stub.CapturedBody)
@@ -1651,7 +1706,7 @@ func TestAuthLoginRun_BatchExcludesSendAsUser(t *testing.T) {
 	if err := authLoginRun(&LoginOptions{
 		Factory: f2, Ctx: context.Background(),
 		Domains: []string{"im"}, Scope: "im:message.send_as_user", NoWait: true, JSON: true,
-	}, builtinResolver()); err != nil {
+	}, builtinResolver(t)); err != nil {
 		t.Fatalf("authLoginRun --domain im --scope send_as_user: %v", err)
 	}
 	if scope2 := extractScope(stub2.CapturedBody); !strings.Contains(scope2, "im:message.send_as_user") {
@@ -1682,7 +1737,7 @@ func TestAuthLoginRun_DomainExcludeSendAsUser(t *testing.T) {
 		Factory: f, Ctx: context.Background(),
 		Domains: []string{"im"}, Exclude: []string{"im:message.send_as_user"},
 		NoWait: true, JSON: true,
-	}, builtinResolver()); err != nil {
+	}, builtinResolver(t)); err != nil {
 		t.Fatalf("authLoginRun --domain im --exclude send_as_user: %v", err)
 	}
 	if stub.CapturedBody == nil {

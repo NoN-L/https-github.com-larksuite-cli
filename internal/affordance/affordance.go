@@ -16,21 +16,13 @@ import (
 	"sync"
 
 	"github.com/larksuite/cli/internal/apicatalog"
-	"github.com/larksuite/cli/internal/registry"
 )
 
 var (
 	mu        sync.Mutex
-	byService = map[string]serviceAffordance{}
-	tried     = map[string]bool{}
+	byService = map[string]parsedDomain{}
 	mdSource  fs.FS // top-level affordance/*.md tree; nil in the minimal preview build
 )
-
-type serviceAffordance struct {
-	skill        string
-	domainSkills []string
-	methods      map[string]json.RawMessage
-}
 
 // SetSource installs the markdown guidance tree (the top-level affordance/
 // directory) as the source. Called once at startup before any lookup; clears
@@ -39,35 +31,37 @@ func SetSource(fsys fs.FS) {
 	mu.Lock()
 	defer mu.Unlock()
 	mdSource = fsys
-	byService = map[string]serviceAffordance{}
-	tried = map[string]bool{}
+	byService = map[string]parsedDomain{}
 }
 
 // For returns the raw affordance overlay for one method, loading the owning
 // service on first access. ok is false when there is no entry (absent source,
 // parse failure, or unknown method all collapse to "no guidance").
-func For(service, methodID string) (json.RawMessage, bool) {
+func For(catalog apicatalog.Catalog, service, methodID string) (json.RawMessage, bool) {
 	mu.Lock()
 	defer mu.Unlock()
-	if !tried[service] {
-		tried[service] = true
-		byService[service] = loadService(service)
+	parsed, ok := sourceForService(service)
+	if !ok {
+		return nil, false
 	}
-	raw, ok := byService[service].methods[methodID]
-	return raw, ok && len(raw) > 0
+	a, ok := resolveParsedDomain(parsed, commandFormResolver(catalog, service)).methods[methodID]
+	if !ok {
+		return nil, false
+	}
+	raw, err := json.Marshal(a)
+	return raw, err == nil && len(raw) > 0
 }
 
 // DomainSkill returns the service-level canonical skill declared by
-// `> skill:`. It shares For's lazy parse cache, so domain and command help
-// cannot disagree about the declared skill.
+// `> skill:`. That declaration is independent of method command mappings.
 func DomainSkill(service string) (string, bool) {
 	mu.Lock()
 	defer mu.Unlock()
-	if !tried[service] {
-		tried[service] = true
-		byService[service] = loadService(service)
+	parsed, ok := sourceForService(service)
+	if !ok {
+		return "", false
 	}
-	skill := byService[service].skill
+	skill := parsed.skill
 	return skill, skill != ""
 }
 
@@ -78,50 +72,44 @@ func DomainSkill(service string) (string, bool) {
 func DomainSkills(service string) ([]string, bool) {
 	mu.Lock()
 	defer mu.Unlock()
-	if !tried[service] {
-		tried[service] = true
-		byService[service] = loadService(service)
+	parsed, ok := sourceForService(service)
+	if !ok {
+		return nil, false
 	}
-	skills := byService[service].domainSkills
+	skills := parsed.domainSkills
 	if len(skills) == 0 {
 		return nil, false
 	}
 	return append([]string(nil), skills...), true
 }
 
-// loadService parses a service's markdown guidance into its domain metadata
-// and per-method overlays, marshalling each method to JSON so downstream
-// callers keep the same wire shape.
-func loadService(service string) serviceAffordance {
+// sourceForService caches only stable markdown-derived source keyed by service.
+// Catalog-specific command-form mappings are resolved at lookup time, so short-
+// lived Catalog instances cannot become process-global cache keys.
+func sourceForService(service string) (parsedDomain, bool) {
+	if parsed, ok := byService[service]; ok {
+		return parsed, true
+	}
 	if mdSource == nil {
-		return serviceAffordance{}
+		return parsedDomain{}, false
 	}
 	src, err := fs.ReadFile(mdSource, service+".md")
 	if err != nil {
-		return serviceAffordance{}
+		return parsedDomain{}, false
 	}
-	m := map[string]json.RawMessage{}
-	parsed := parseDomainMD(src, commandFormResolver(service))
-	for id, a := range parsed.methods {
-		if b, err := json.Marshal(a); err == nil {
-			m[id] = b
-		}
-	}
-	return serviceAffordance{
-		skill:        parsed.skill,
-		domainSkills: parsed.domainSkills,
-		methods:      m,
-	}
+	parsed := parseRawDomainMD(src)
+	byService[service] = parsed
+	return parsed, true
 }
 
 // commandFormResolver maps a method's command-form heading ("user_mailbox.messages
-// list") to its method id ("user_mailbox.message.list") via the registry's
+// list") to its method id ("user_mailbox.message.list") via the injected catalog's
 // authoritative resource↔id table. Resource names are irregularly pluralised
 // (message/messages, user_mailbox/user_mailboxes), so this cannot be guessed; the
 // space→dot fallback covers domains where the two already coincide.
-func commandFormResolver(service string) func(string) string {
+func commandFormResolver(catalog apicatalog.Catalog, service string) func(string) string {
 	byForm := map[string]string{}
-	if svc, ok := registry.SchemaCatalog().Service(service); ok {
+	if svc, ok := catalog.Service(service); ok {
 		for _, ref := range apicatalog.ServiceMethods(svc, nil) {
 			byForm[strings.Join(ref.CommandPath()[1:], " ")] = ref.Method.ID
 		}

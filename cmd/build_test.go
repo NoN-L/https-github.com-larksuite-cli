@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/larksuite/cli/internal/cmdutil"
+	"github.com/larksuite/cli/internal/hook"
 	"github.com/spf13/cobra"
 )
 
@@ -24,6 +25,23 @@ func TestBuildWithoutPluginsStillBuildsBuiltinCommands(t *testing.T) {
 	if findCommand(root, "docs +fetch") == nil {
 		t.Fatal("builtin docs +fetch shortcut missing")
 	}
+}
+
+func buildInternalForTest(
+	t testing.TB,
+	ctx context.Context,
+	inv cmdutil.InvocationContext,
+	opts ...BuildOption,
+) (*cmdutil.Factory, *cobra.Command, *hook.Registry) {
+	t.Helper()
+	cfg := resolveBuildConfig(opts)
+	catalog, err := fullCatalog(cfg)
+	if err != nil {
+		t.Fatalf("load full Catalog: %v", err)
+	}
+	registeredShortcuts, commandSetErr := resolveShortcutSnapshot(cfg.commandSets)
+	runtime, root, reg := assembleInternal(ctx, inv, catalog, nil, registeredShortcuts, commandSetErr, frozenPlugins(cfg), cfg)
+	return runtime.Factory, root, reg
 }
 
 func findCommand(root *cobra.Command, path string) *cobra.Command {

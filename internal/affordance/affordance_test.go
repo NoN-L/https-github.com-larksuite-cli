@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/larksuite/cli/internal/apicatalog"
 	"github.com/larksuite/cli/internal/meta"
 )
 
@@ -37,7 +38,8 @@ func TestFor(t *testing.T) {
 	SetSource(fstest.MapFS{"approval.md": &fstest.MapFile{Data: []byte(fixtureMD)}})
 
 	// A seeded method in a seeded service resolves to its overlay.
-	raw, ok := For("approval", "instances.cc")
+	catalog := apicatalog.Catalog{}
+	raw, ok := For(catalog, "approval", "instances.cc")
 	if !ok {
 		t.Fatal(`For("approval","instances.cc") ok=false, want an overlay`)
 	}
@@ -57,16 +59,16 @@ func TestFor(t *testing.T) {
 	// Misses: unknown method in a known service, and an unknown service, both
 	// resolve to ok=false (no panic, no error) so callers treat them as "no
 	// guidance".
-	if _, ok := For("approval", "instances.no_such_method"); ok {
+	if _, ok := For(catalog, "approval", "instances.no_such_method"); ok {
 		t.Error("unknown method should be ok=false")
 	}
-	if _, ok := For("no_such_service", "x.y"); ok {
+	if _, ok := For(catalog, "no_such_service", "x.y"); ok {
 		t.Error("unknown service should be ok=false")
 	}
 
 	// A second lookup of the same service is served from cache (parsed at most
 	// once) and stays consistent.
-	if _, ok := For("approval", "instances.get"); !ok {
+	if _, ok := For(catalog, "approval", "instances.get"); !ok {
 		t.Error("second lookup in a cached service should still resolve")
 	}
 	if skill, ok := DomainSkill("approval"); !ok || skill != "lark-approval" {
@@ -85,6 +87,92 @@ func TestFor(t *testing.T) {
 	}
 	if skills, ok := DomainSkills("no_such_service"); ok || skills != nil {
 		t.Errorf("DomainSkills(no_such_service) = %v, %v; want nil, false", skills, ok)
+	}
+}
+
+func TestFor_APICatalogCommandFormResolver(t *testing.T) {
+	prev := mdSource
+	t.Cleanup(func() { SetSource(prev) })
+	SetSource(fstest.MapFS{"drive.md": &fstest.MapFile{Data: []byte(
+		"# drive\n\n## files list\nList files.\n",
+	)}})
+	method := meta.FromMap(map[string]interface{}{"id": "file.list", "httpMethod": "GET"})
+	service := meta.ServiceFromMap(map[string]interface{}{
+		"name": "drive",
+		"resources": map[string]interface{}{
+			"files": map[string]interface{}{"methods": map[string]interface{}{"list": method}},
+		},
+	})
+	catalog := apicatalog.New(apicatalog.SourceEmbedded, []meta.Service{service})
+
+	if _, ok := For(catalog, "drive", "file.list"); !ok {
+		t.Fatal("catalog command form did not resolve to the metadata method ID")
+	}
+}
+
+func TestFor_CacheIsolatedByAPICatalogMapping(t *testing.T) {
+	prev := mdSource
+	t.Cleanup(func() { SetSource(prev) })
+	SetSource(fstest.MapFS{"drive.md": &fstest.MapFile{Data: []byte(
+		"# drive\n\n## files list\nList files.\n",
+	)}})
+	catalog := func(methodID string) apicatalog.Catalog {
+		service := meta.ServiceFromMap(map[string]interface{}{
+			"name": "drive",
+			"resources": map[string]interface{}{
+				"files": map[string]interface{}{"methods": map[string]interface{}{
+					"list": map[string]interface{}{"id": methodID, "httpMethod": "GET"},
+				}},
+			},
+		})
+		return apicatalog.New(apicatalog.SourceEmbedded, []meta.Service{service})
+	}
+	first := catalog("file.list")
+	second := catalog("file.list.v2")
+
+	if _, ok := For(first, "drive", "file.list"); !ok {
+		t.Fatal("first catalog mapping did not resolve")
+	}
+	if _, ok := For(second, "drive", "file.list.v2"); !ok {
+		t.Fatal("second catalog reused the first catalog's cached mapping")
+	}
+	if _, ok := For(second, "drive", "file.list"); ok {
+		t.Fatal("second catalog exposed an overlay keyed by the first catalog")
+	}
+}
+
+// Fresh Catalog values must not cause an unbounded retained cache, but their
+// resource-to-method mappings must still be applied independently.
+func TestFor_CacheRetainsOnlyServiceSourceAcrossFreshCatalogs(t *testing.T) {
+	prev := mdSource
+	t.Cleanup(func() { SetSource(prev) })
+	SetSource(fstest.MapFS{"drive.md": &fstest.MapFile{Data: []byte(
+		"# drive\n\n## files list\nList files.\n",
+	)}})
+	catalog := func(methodID string) apicatalog.Catalog {
+		service := meta.ServiceFromMap(map[string]interface{}{
+			"name": "drive",
+			"resources": map[string]interface{}{
+				"files": map[string]interface{}{"methods": map[string]interface{}{
+					"list": map[string]interface{}{"id": methodID, "httpMethod": "GET"},
+				}},
+			},
+		})
+		return apicatalog.New(apicatalog.SourceEmbedded, []meta.Service{service})
+	}
+
+	for i := range 100 {
+		methodID := "file.list"
+		if i%2 == 1 {
+			methodID = "file.list.v2"
+		}
+		if _, ok := For(catalog(methodID), "drive", methodID); !ok {
+			t.Fatalf("catalog %d did not resolve its own method mapping", i)
+		}
+	}
+
+	if got := len(byService); got != 1 {
+		t.Fatalf("retained affordance cache entries = %d, want one service source", got)
 	}
 }
 

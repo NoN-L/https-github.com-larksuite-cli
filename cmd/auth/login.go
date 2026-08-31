@@ -15,6 +15,7 @@ import (
 
 	"github.com/larksuite/cli/errs"
 
+	"github.com/larksuite/cli/internal/apicatalog"
 	larkauth "github.com/larksuite/cli/internal/auth"
 	"github.com/larksuite/cli/internal/cmdutil"
 	"github.com/larksuite/cli/internal/core"
@@ -52,7 +53,7 @@ func NewCmdAuthLogin(f *cmdutil.Factory, runF func(*LoginOptions) error) *cobra.
 // end positional literals for every caller outside this module.
 func newCmdAuthLogin(f *cmdutil.Factory, runF func(*LoginOptions) error, registered []common.Shortcut) *cobra.Command {
 	opts := &LoginOptions{Factory: f}
-	resolver := newDomainResolver(registered)
+	resolver := newDomainResolver(f.APICatalog, registered)
 
 	cmd := &cobra.Command{
 		Use:   "login",
@@ -560,10 +561,6 @@ func filterBatchExcludedScopes(scopes []string) []string {
 	return out
 }
 
-// collectScopesForDomains collects API scopes (from from_meta projects) and
-// shortcut scopes for the given domain names.
-// Domains with auth_domain children are automatically expanded to include
-// their children's scopes.
 // domainResolver answers auth domain and scope questions against one build's
 // shortcut snapshot. The snapshot is a build-local input rather than a constant:
 // a distribution assembled with cmd.WithCommandSets contributes business
@@ -571,11 +568,12 @@ func filterBatchExcludedScopes(scopes []string) []string {
 // every method here reads the snapshot it was constructed with instead of the
 // built-in set.
 type domainResolver struct {
+	catalog    apicatalog.Catalog
 	registered []common.Shortcut
 }
 
-func newDomainResolver(registered []common.Shortcut) domainResolver {
-	return domainResolver{registered: registered}
+func newDomainResolver(catalog apicatalog.Catalog, registered []common.Shortcut) domainResolver {
+	return domainResolver{catalog: catalog, registered: registered}
 }
 
 // scopesFor collects API scopes (from from_meta projects) and shortcut scopes
@@ -586,7 +584,7 @@ func (r domainResolver) scopesFor(domains []string, identity string, brand core.
 	scopeSet := make(map[string]bool)
 
 	// 1. API scopes from from_meta projects
-	for _, s := range registry.CollectScopesForProjects(domains, identity) {
+	for _, s := range registry.CollectScopesForProjects(r.catalog, domains, identity) {
 		scopeSet[s] = true
 	}
 
@@ -625,7 +623,7 @@ func (r domainResolver) scopesFor(domains []string, identity string, brand core.
 // folded into their parent domain).
 func (r domainResolver) allKnown(brand core.LarkBrand) map[string]bool {
 	domains := make(map[string]bool)
-	for _, p := range registry.ListFromMetaProjects() {
+	for _, p := range catalogServiceNames(r.catalog) {
 		if !registry.HasAuthDomain(p) {
 			domains[p] = true
 		}
@@ -660,7 +658,7 @@ func shortcutHasDeclaredScopes(shortcut common.Shortcut) bool {
 // --domain and the help list keep accepting them, matching main.
 func (r domainResolver) scopeless() map[string]bool {
 	fromMeta := make(map[string]bool)
-	for _, p := range registry.ListFromMetaProjects() {
+	for _, p := range catalogServiceNames(r.catalog) {
 		fromMeta[p] = true
 	}
 	hasScopes := make(map[string]bool)
@@ -689,6 +687,15 @@ func (r domainResolver) sorted(brand core.LarkBrand) []string {
 	}
 	sort.Strings(domains)
 	return domains
+}
+
+func catalogServiceNames(catalog apicatalog.Catalog) []string {
+	services := catalog.Services()
+	names := make([]string, 0, len(services))
+	for _, service := range services {
+		names = append(names, service.Name)
+	}
+	return names
 }
 
 // shortcutSupportsIdentity checks if a shortcut supports the given identity ("user" or "bot").

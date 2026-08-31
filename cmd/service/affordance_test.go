@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 
 	"github.com/larksuite/cli/internal/affordance"
+	"github.com/larksuite/cli/internal/apicatalog"
 	"github.com/larksuite/cli/internal/cmdmeta"
 	"github.com/larksuite/cli/internal/cmdutil"
 	"github.com/larksuite/cli/internal/meta"
@@ -85,7 +86,7 @@ func TestServiceMethod_AffordanceNotInLong(t *testing.T) {
 func TestRenderAffordanceForCmd(t *testing.T) {
 	orig := affordanceLookup
 	t.Cleanup(func() { affordanceLookup = orig })
-	affordanceLookup = func(service, methodID string) (json.RawMessage, bool) {
+	affordanceLookup = func(_ apicatalog.Catalog, service, methodID string) (json.RawMessage, bool) {
 		if service != "im" || methodID != "messages.create" {
 			return nil, false
 		}
@@ -116,7 +117,7 @@ func TestRenderAffordanceForCmd(t *testing.T) {
 func TestPrepareMethodHelp(t *testing.T) {
 	orig := affordanceLookup
 	t.Cleanup(func() { affordanceLookup = orig })
-	affordanceLookup = func(_, _ string) (json.RawMessage, bool) {
+	affordanceLookup = func(_ apicatalog.Catalog, _, _ string) (json.RawMessage, bool) {
 		return json.RawMessage(`{"use_when":["发文本消息"],"examples":[{"description":"发一条","command":"lark-cli im messages create ..."}]}`), true
 	}
 
@@ -124,7 +125,7 @@ func TestPrepareMethodHelp(t *testing.T) {
 	m := map[string]interface{}{"id": "messages.create", "path": "messages", "httpMethod": "POST", "description": "发送消息"}
 	cmd := NewCmdServiceMethod(f, imSpec(), meta.FromMap(m), "create", "messages", nil)
 
-	if !PrepareMethodHelp(cmd, nil) {
+	if !PrepareMethodHelpCatalog(apicatalog.Catalog{}, cmd, nil) {
 		t.Fatal("PrepareMethodHelp returned false for a service-method command")
 	}
 	long := cmd.Long
@@ -141,7 +142,7 @@ func TestPrepareMethodHelp(t *testing.T) {
 	}
 
 	// A non-service command (no schema-path annotation) is left untouched.
-	if PrepareMethodHelp(&cobra.Command{Use: "plain"}, nil) {
+	if PrepareMethodHelpCatalog(apicatalog.Catalog{}, &cobra.Command{Use: "plain"}, nil) {
 		t.Error("PrepareMethodHelp should return false for a non-service command")
 	}
 }
@@ -149,7 +150,7 @@ func TestPrepareMethodHelp(t *testing.T) {
 func TestPrepareMethodHelpProjectsConcealedSchemaPointer(t *testing.T) {
 	orig := affordanceLookup
 	t.Cleanup(func() { affordanceLookup = orig })
-	affordanceLookup = func(_, _ string) (json.RawMessage, bool) {
+	affordanceLookup = func(_ apicatalog.Catalog, _, _ string) (json.RawMessage, bool) {
 		return json.RawMessage(`{"use_when":["发文本消息"]}`), true
 	}
 
@@ -164,7 +165,7 @@ func TestPrepareMethodHelpProjectsConcealedSchemaPointer(t *testing.T) {
 	})
 	projector := recovery.NewProjector(func() *surface.Plan { return plan })
 
-	if !PrepareMethodHelpWithProjection(cmd, nil, nil, func() bool {
+	if !PrepareMethodHelpWithProjectionCatalog(apicatalog.Catalog{}, cmd, nil, nil, func() bool {
 		return projector.CanReference(recovery.TargetSchema)
 	}) {
 		t.Fatal("PrepareMethodHelpWithProjection returned false for a service-method command")
@@ -187,7 +188,7 @@ func TestPrepareMethodHelpProjectsConcealedSchemaPointer(t *testing.T) {
 func TestPrepareShortcutHelp(t *testing.T) {
 	orig := affordanceLookup
 	t.Cleanup(func() { affordanceLookup = orig })
-	affordanceLookup = func(service, methodID string) (json.RawMessage, bool) {
+	affordanceLookup = func(_ apicatalog.Catalog, service, methodID string) (json.RawMessage, bool) {
 		if service == "calendar" && methodID == "+create" {
 			return json.RawMessage(`{"use_when":["高层创建日程"],"skills":["lark-calendar"]}`), true
 		}
@@ -200,7 +201,7 @@ func TestPrepareShortcutHelp(t *testing.T) {
 	cmdutil.SetRisk(sc, "write")
 	cmdutil.SetTips(sc, []string{"start/end 收 ISO 8601"})
 
-	if !PrepareShortcutHelp(sc, nil) {
+	if !PrepareShortcutHelpCatalog(apicatalog.Catalog{}, sc, nil) {
 		t.Fatal("PrepareShortcutHelp returned false for a shortcut with an overlay")
 	}
 	for _, want := range []string{"Create an event", "Risk: write", "When to use:", "高层创建日程", "Tips:", "start/end 收 ISO 8601"} {
@@ -216,14 +217,14 @@ func TestPrepareShortcutHelp(t *testing.T) {
 	bare := &cobra.Command{Use: "+bare", Short: "x"}
 	cmdmeta.SetSource(bare, cmdmeta.SourceShortcut, false)
 	cmdmeta.SetAffordanceRef(bare, "calendar", "+bare")
-	if PrepareShortcutHelp(bare, nil) {
+	if PrepareShortcutHelpCatalog(apicatalog.Catalog{}, bare, nil) {
 		t.Error("PrepareShortcutHelp should return false when the shortcut has no overlay")
 	}
 
 	// Non-shortcut source is ignored even with a ref.
 	notSc := &cobra.Command{Use: "create", Short: "x"}
 	cmdmeta.SetAffordanceRef(notSc, "calendar", "+create")
-	if PrepareShortcutHelp(notSc, nil) {
+	if PrepareShortcutHelpCatalog(apicatalog.Catalog{}, notSc, nil) {
 		t.Error("PrepareShortcutHelp should return false for a non-shortcut command")
 	}
 }
@@ -234,7 +235,7 @@ func TestPrepareShortcutHelp(t *testing.T) {
 func TestRelatedSkillsStatGating(t *testing.T) {
 	orig := affordanceLookup
 	t.Cleanup(func() { affordanceLookup = orig })
-	affordanceLookup = func(_, _ string) (json.RawMessage, bool) {
+	affordanceLookup = func(_ apicatalog.Catalog, _, _ string) (json.RawMessage, bool) {
 		return json.RawMessage(`{"use_when":["x"],"skills":["lark-real","lark-typo","lark-real/references/deep.md","lark-real/references/missing.md"]}`), true
 	}
 	skillFS := fstest.MapFS{
@@ -246,7 +247,7 @@ func TestRelatedSkillsStatGating(t *testing.T) {
 	m := map[string]interface{}{"id": "messages.create", "path": "messages", "httpMethod": "POST", "description": "d"}
 
 	cmd := NewCmdServiceMethod(f, imSpec(), meta.FromMap(m), "create", "messages", nil)
-	if !PrepareMethodHelp(cmd, skillFS) {
+	if !PrepareMethodHelpCatalog(apicatalog.Catalog{}, cmd, skillFS) {
 		t.Fatal("PrepareMethodHelp returned false")
 	}
 	if !strings.Contains(cmd.Long, "skills read lark-real\n") {
@@ -265,7 +266,7 @@ func TestRelatedSkillsStatGating(t *testing.T) {
 
 	// nil skill FS: the whole Related-skills block is suppressed.
 	bare := NewCmdServiceMethod(f, imSpec(), meta.FromMap(m), "create", "messages", nil)
-	PrepareMethodHelp(bare, nil)
+	PrepareMethodHelpCatalog(apicatalog.Catalog{}, bare, nil)
 	if strings.Contains(bare.Long, "Related skills") {
 		t.Errorf("nil skillFS should suppress the skills block; got:\n%s", bare.Long)
 	}
@@ -394,7 +395,7 @@ func TestPrepareDomainHelpDisplaysConfiguredSkills(t *testing.T) {
 func TestPrepareShortcutHelp_PreservesPostMountLong(t *testing.T) {
 	orig := affordanceLookup
 	t.Cleanup(func() { affordanceLookup = orig })
-	affordanceLookup = func(_, _ string) (json.RawMessage, bool) {
+	affordanceLookup = func(_ apicatalog.Catalog, _, _ string) (json.RawMessage, bool) {
 		return json.RawMessage(`{"use_when":["高层创建日程"]}`), true
 	}
 
@@ -403,7 +404,7 @@ func TestPrepareShortcutHelp_PreservesPostMountLong(t *testing.T) {
 	cmdmeta.SetSource(sc, cmdmeta.SourceShortcut, false)
 	cmdmeta.SetAffordanceRef(sc, "calendar", "+create")
 
-	if !PrepareShortcutHelp(sc, nil) {
+	if !PrepareShortcutHelpCatalog(apicatalog.Catalog{}, sc, nil) {
 		t.Fatal("PrepareShortcutHelp returned false for a shortcut with an overlay")
 	}
 	if !strings.HasPrefix(sc.Long, authored) {
@@ -413,7 +414,7 @@ func TestPrepareShortcutHelp_PreservesPostMountLong(t *testing.T) {
 		t.Errorf("affordance block should be appended below the base; got:\n%s", sc.Long)
 	}
 	// Re-render must reuse the captured base, not append the block twice.
-	PrepareShortcutHelp(sc, nil)
+	PrepareShortcutHelpCatalog(apicatalog.Catalog{}, sc, nil)
 	if n := strings.Count(sc.Long, "When to use:"); n != 1 {
 		t.Errorf("affordance appended %d times across re-renders, want 1:\n%s", n, sc.Long)
 	}

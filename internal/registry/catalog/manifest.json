@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "services": [
+    {
+      "name": "approval",
+      "file": "services/approval.json",
+      "revision": 7,
+      "size": 78945,
+      "sha256": "07f878c3fd9c2ee0bad62f05a3808359593bde0fc00054fb387cb60162bd9330"
+    },
+    {
+      "name": "attendance",
+      "file": "services/attendance.json",
+      "revision": 4,
+      "size": 16669,
+      "sha256": "b244e47363ed0da46bb2016d1316086e3aa8a05d1b2a040e20b0d62cbe6f17ac"
+    },
+    {
+      "name": "calendar",
+      "file": "services/calendar.json",
+      "revision": 12,
+      "size": 297532,
+      "sha256": "69b91b731bd9f8563ebc32c85fa3d480cbee900673444e2f45a21678df19d727"
+    },
+    {
+      "name": "contact",
+      "file": "services/contact.json",
+      "revision": 5,
+      "size": 6326,
+      "sha256": "59ffac2032574d9d148dc5d010f3c3d30c524954f983c0d35e4930cacf4abb3f"
+    },
+    {
+      "name": "drive",
+      "file": "services/drive.json",
+      "revision": 9,
+      "size": 160935,
+      "sha256": "1ce295bd374c9a62674b22ede5ff4169ecdb0f4444ebd3d03608354803473558"
+    },
+    {
+      "name": "im",
+      "file": "services/im.json",
+      "revision": 10,
+      "size": 246956,
+      "sha256": "596627056f1ecd052e10cb8d67fcbe403a9a465ae828d4a509c5517ab24eeaea"
+    },
+    {
+      "name": "mail",
+      "file": "services/mail.json",
+      "revision": 7,
+      "size": 282780,
+      "sha256": "b6f647ad7a8ed48effc081f0b97160eab72013c2b185f1007f74c1965db49c52"
+    },
+    {
+      "name": "mindnotes",
+      "file": "services/mindnotes.json",
+      "revision": 5,
+      "size": 20438,
+      "sha256": "7fe61d43cda18dbf094dad38e6f064448c4e089d7c4886320ee3a3473cdbd39b"
+    },
+    {
+      "name": "minutes",
+      "file": "services/minutes.json",
+      "revision": 8,
+      "size": 4618,
+      "sha256": "77651aaedda35a4ee3cb85cdf0f55b3a414f7e7f8b7d01f39bd6f64d6515650d"
+    },
+    {
+      "name": "okr",
+      "file": "services/okr.json",
+      "revision": 6,
+      "size": 167893,
+      "sha256": "040d2dcf1942405ec05ff843339bec5da21c1e5d38cda0c4ba4f99bbe363b91a"
+    },
+    {
+      "name": "sheets",
+      "file": "services/sheets.json",
+      "revision": 7,
+      "size": 23264,
+      "sha256": "cdad3656400c3c89977e3efdbea957edec5bb72d04668c4e2ea162e2f866a4b2"
+    },
+    {
+      "name": "slides",
+      "file": "services/slides.json",
+      "revision": 6,
+      "size": 33246,
+      "sha256": "02cca427ee8e25ec332dfe121798cd0e64724e5c9153fc7be4682feb83ee5d74"
+    },
+    {
+      "name": "task",
+      "file": "services/task.json",
+      "revision": 8,
+      "size": 457162,
+      "sha256": "e26aa7cbc2aee57ef9452eb3aa6d954db025c7494e06f5a484fc2a15354893ac"
+    },
+    {
+      "name": "vc",
+      "file": "services/vc.json",
+      "revision": 9,
+      "size": 17194,
+      "sha256": "779b54fcfaeb81a454fff461e6557cef00b13dde17473aba3c4c4dc6827866d8"
+    },
+    {
+      "name": "wiki",
+      "file": "services/wiki.json",
+      "revision": 6,
+      "size": 72136,
+      "sha256": "ce878dc9bfbda5d2853acc4085a0b21f3f6819c40b0596bf9485aacdfecc6e52"
+    }
+  ]
+}
