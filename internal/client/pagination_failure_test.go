@@ -439,19 +439,16 @@ func TestPaginateAll_LaterPageUndecodableCodePropagates(t *testing.T) {
 	}
 }
 
-// callPage's parse-failure branch is written to match CallAPI rather than to
-// classify by HTTP status the way HandleResponse does, on the grounds that it
-// cannot be reached: the SDK unmarshals the body inside DoAPI, so a page whose
-// body ParseJSONResponse would reject has already failed there, with no
-// response to read a status from. These cases pin that reasoning. If the SDK
-// ever stops rejecting these bodies the branch becomes reachable and its
-// classification has to be revisited — which is exactly when this test breaks.
+// A body that claims to be JSON is decoded by the SDK inside DoAPI, which fails
+// there and returns no response — so these never reach callPage's parse branch
+// and stay internal errors. Only a body whose Content-Type is not JSON gets that
+// far with its status intact; that case is covered by
+// TestPaginateAll_LaterPageNonJSONErrorIsClassifiedByStatus, and the two
+// together are what separate the paths.
 //
-// A consequence worth stating: an unreadable body on a 5xx is reported as an
-// invalid response rather than a network failure. That is not a divergence
-// introduced here — DoAPI fails identically without --page-all, so plain `api`
-// reports the same thing for the same response.
-func TestPaginateAll_UnparseableLaterPageFailsInsideDoAPI(t *testing.T) {
+// The Content-Type is the whole distinction, so both fixtures here declare
+// application/json deliberately.
+func TestPaginateAll_UnparseableJSONLaterPageFailsInsideDoAPI(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -479,5 +476,131 @@ func TestPaginateAll_UnparseableLaterPageFailsInsideDoAPI(t *testing.T) {
 				t.Errorf("subtype = %q, want %q", p.Subtype, errs.SubtypeInvalidResponse)
 			}
 		})
+	}
+}
+
+// ctResponse builds a page with an explicit Content-Type. statusResponse always
+// says application/json, and that difference is load-bearing: the SDK decodes a
+// body only when it claims to be JSON, so the Content-Type decides whether an
+// unparseable page fails inside DoAPI or reaches callPage with its status still
+// readable. A fixture that only ever says application/json cannot see the
+// difference — which is how the misclassification below went unnoticed.
+func ctResponse(status int, contentType, body string) func() (*http.Response, error) {
+	return func() (*http.Response, error) {
+		h := http.Header{}
+		if contentType != "" {
+			h.Set("Content-Type", contentType)
+		}
+		return &http.Response{
+			StatusCode: status,
+			Header:     h,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	}
+}
+
+// A gateway 5xx is served as text/html far more often than as JSON. The SDK
+// leaves such a body alone, so it arrives at callPage with the status intact and
+// must be classified by it: HandleResponse does exactly that for the same
+// response (response.go), and reporting an internal decode failure here would
+// exit 5 where plain `api` exits 4.
+func TestPaginateAll_LaterPageNonJSONErrorIsClassifiedByStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantCat     errs.Category
+	}{
+		{"502 text/html", 502, "text/html", `<html>Bad Gateway</html>`, errs.CategoryNetwork},
+		{"502 text/plain", 502, "text/plain", `Bad Gateway`, errs.CategoryNetwork},
+		{"502 with no content-type", 502, "", `<html>Bad Gateway</html>`, errs.CategoryNetwork},
+		{"404 text/html", 404, "text/html", `<html>Not Found</html>`, errs.CategoryAPI},
+		// 504 is deliberately absent: the SDK maps it to a server timeout inside
+		// DoAPI, so it never reaches this branch and a case for it would pass
+		// whether or not the branch exists.
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ac, _ := newTestAPIClient(t, pageSeqTransport(
+				firstPageHasMore, ctResponse(tc.status, tc.contentType, tc.body)))
+
+			_, err := ac.PaginateAll(context.Background(), RawApiRequest{
+				Method: "GET", URL: "/open-apis/test", As: "bot",
+			}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
+
+			if err == nil {
+				t.Fatalf("PaginateAll() error = nil, want HTTP %d from page 2", tc.status)
+			}
+			if got := errs.CategoryOf(err); got != tc.wantCat {
+				t.Errorf("errs.CategoryOf(err) = %q, want %q (status must classify a non-JSON error page)",
+					got, tc.wantCat)
+			}
+		})
+	}
+}
+
+// The counterpart: when the body claims to be JSON the SDK decodes it inside
+// DoAPI and fails there, with no response left to read a status from. Both
+// paths report an internal error, so the two agree; this pins which one runs.
+func TestPaginateAll_LaterPageJSONContentTypeFailsInsideDoAPI(t *testing.T) {
+	ac, _ := newTestAPIClient(t, pageSeqTransport(
+		firstPageHasMore, ctResponse(502, "application/json", `<html>Bad Gateway</html>`)))
+
+	_, err := ac.PaginateAll(context.Background(), RawApiRequest{
+		Method: "GET", URL: "/open-apis/test", As: "bot",
+	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
+
+	if err == nil {
+		t.Fatal("PaginateAll() error = nil, want a decode failure from page 2")
+	}
+	p, ok := errs.ProblemOf(err)
+	if !ok {
+		t.Fatalf("errs.ProblemOf(err) = _, false; want a typed problem; err = %T: %v", err, err)
+	}
+	if p.Subtype != errs.SubtypeInvalidResponse {
+		t.Errorf("subtype = %q, want %q", p.Subtype, errs.SubtypeInvalidResponse)
+	}
+}
+
+// onItems is what writes a page out, and it can refuse — a safety scan or a
+// failing writer. Items it rejected never reached stdout, so counting them
+// would make the failure summary overstate the run in exactly the case the
+// caller is reading it for.
+func TestStreamPages_FailureCountExcludesRejectedItems(t *testing.T) {
+	ac, errBuf := newTestAPIClient(t, pageSeqTransport(
+		firstPageHasMore,
+		func() (*http.Response, error) {
+			return jsonResponse(map[string]interface{}{
+				"code": 0, "msg": "ok",
+				"data": map[string]interface{}{
+					"items": []interface{}{
+						map[string]interface{}{"id": "a"}, map[string]interface{}{"id": "b"},
+						map[string]interface{}{"id": "c"}, map[string]interface{}{"id": "d"},
+						map[string]interface{}{"id": "e"},
+					},
+					"has_more": false,
+				},
+			}), nil
+		}))
+
+	errWriterRefused := errors.New("writer refused the page")
+	page := 0
+	_, _, err := ac.StreamPages(context.Background(), RawApiRequest{
+		Method: "GET", URL: "/open-apis/test", As: "bot",
+	}, func([]interface{}) error {
+		page++
+		if page == 2 {
+			return errWriterRefused
+		}
+		return nil
+	}, PaginationOptions{PageLimit: 0, PageDelay: -1, Identity: "bot"})
+
+	if !errors.Is(err, errWriterRefused) {
+		t.Fatalf("StreamPages() error = %v, want the callback's error", err)
+	}
+	want := "[pagination] streamed 1 pages, 1 total items before the run failed"
+	if !strings.Contains(errBuf.String(), want) {
+		t.Errorf("ErrOut = %q, want it to contain %q — the 5 rejected items must not be counted",
+			errBuf.String(), want)
 	}
 }

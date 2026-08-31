@@ -399,12 +399,18 @@ func jsonKindOf(v interface{}) string {
 // nothing below CallAPI reads the HTTP status, so a gateway 502 whose JSON body
 // carries no non-zero business code arrived looking exactly like a normal page.
 //
-// The parse-failure branch is kept in step with CallAPI rather than classifying
-// by status the way HandleResponse does. It cannot be reached in practice: the
-// SDK unmarshals the body inside DoAPI, so anything ParseJSONResponse would
-// reject has already failed there and returned an error with no response
-// attached. A body that is valid JSON but not a page object (a bare `null`)
-// parses fine and is handled in the loop instead.
+// The parse-failure branch classifies by status first, the way HandleResponse
+// does, because it is reachable for the shape that matters most: a gateway 502
+// or 504 served as text/html. The SDK only unmarshals a body it believes is
+// JSON, so a non-JSON error page comes back from DoAPI without an error, with
+// the real status still on the response, and only ParseJSONResponse rejects it.
+// Reporting that as an internal decode failure would exit 5 where plain `api`
+// exits 4 — HandleResponse classifies the same response by status (response.go)
+// and the paginated path has to agree.
+//
+// When the body does claim to be JSON the SDK decodes it inside DoAPI and fails
+// there instead, with no response to read a status from; that path is unchanged
+// and stays an internal error on both sides.
 func (c *APIClient) callPage(ctx context.Context, request RawApiRequest) (interface{}, *larkcore.ApiResp, error) {
 	resp, err := c.DoAPI(ctx, request)
 	if err != nil {
@@ -412,6 +418,9 @@ func (c *APIClient) callPage(ctx context.Context, request RawApiRequest) (interf
 	}
 	result, parseErr := ParseJSONResponse(resp)
 	if parseErr != nil {
+		if resp.StatusCode >= 400 {
+			return nil, resp, httpStatusError(resp.StatusCode, resp.RawBody)
+		}
 		return nil, resp, WrapJSONResponseParseError(parseErr, resp.RawBody)
 	}
 	return result, resp, nil
@@ -605,10 +614,14 @@ func (c *APIClient) StreamPages(ctx context.Context, request RawApiRequest, onIt
 		if !ok {
 			return nil
 		}
-		totalItems += len(items)
+		// Counted only after onItems accepts them. onItems is what actually
+		// writes the page out, and it can refuse — counting first would let the
+		// failure summary claim items that never reached stdout, in precisely
+		// the run where the caller is relying on that number.
 		if err := onItems(items); err != nil {
 			return err
 		}
+		totalItems += len(items)
 		hasItems = true
 		return nil
 	})
