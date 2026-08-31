@@ -394,3 +394,119 @@ func TestAPIPaginate_StreamBusinessErrorIsMarkedRaw(t *testing.T) {
 		t.Fatalf("stderr bytes = %q, want empty", got)
 	}
 }
+
+// firstPageHasMoreStub registers a successful page 1 that advertises a next
+// page, so the loop is guaranteed to attempt page 2.
+func firstPageHasMoreStub(reg *httpmock.Registry) {
+	reg.Register(&httpmock.Stub{
+		URL: "/open-apis/test/v1/items",
+		Body: map[string]interface{}{
+			"code": 0, "msg": "ok",
+			"data": map[string]interface{}{
+				"items":      []interface{}{map[string]interface{}{"id": "first"}},
+				"has_more":   true,
+				"page_token": "next-1",
+			},
+		},
+	})
+}
+
+// The counterpart to the JSON cases, and the reason "a failed run writes no
+// stdout" is only true for the buffered formats. A streaming format has already
+// emitted the pages that succeeded by the time a later one fails; those lines
+// stay, by design (see apiPaginate's note that callers must use the exit code
+// to tell complete from partial output). What this change fixes is that the
+// exit code now actually says so.
+func TestAPIPaginate_LaterPageFailureKeepsStreamedStdout(t *testing.T) {
+	ac, out, errOut, reg := newAPIPaginateTestHarness(t)
+	firstPageHasMoreStub(reg)
+	reg.Register(&httpmock.Stub{
+		URL:    "/open-apis/test/v1/items",
+		Status: 502,
+		Body:   map[string]interface{}{"msg": "Bad Gateway"},
+	})
+
+	err := apiPaginate(context.Background(), ac, apiPaginateRequest(),
+		output.FormatNDJSON, "", out, errOut, "lark-cli api GET",
+		client.PaginationOptions{PageLimit: 0, PageDelay: -1})
+
+	if err == nil {
+		t.Fatal("apiPaginate() error = nil, want HTTP 502 from page 2")
+	}
+	if got := errs.CategoryOf(err); got != errs.CategoryNetwork {
+		t.Errorf("errs.CategoryOf(err) = %q, want %q", got, errs.CategoryNetwork)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"first"`)) {
+		t.Fatalf("streamed stdout = %q, want it to keep the page-1 item it already wrote", out.Bytes())
+	}
+}
+
+// apiPaginate's return value is what determines the process exit code, so a nil
+// here means the CLI would exit 0 on a partial result — the shape #2477 reported.
+// The buffered formats must also leave stdout empty: a success envelope written
+// alongside a non-zero exit is the same lie in a different place.
+//
+// Each case asserts the classification, not merely that something failed. A 502
+// body carrying no code is also an unreadable page, so the later-page guard would
+// catch it too; only the category shows which branch actually ran.
+func TestAPIPaginate_LaterPageFailureEmitsNoStdout(t *testing.T) {
+	transportErr := errors.New("simulated transport failure")
+
+	for _, tc := range []struct {
+		name        string
+		stub        *httpmock.Stub
+		wantCat     errs.Category
+		wantSubtype errs.Subtype
+		wantCause   error
+	}{
+		{
+			name:      "transport failure",
+			stub:      &httpmock.Stub{URL: "/open-apis/test/v1/items", Error: transportErr},
+			wantCat:   errs.CategoryNetwork,
+			wantCause: transportErr,
+		},
+		{
+			name:        "business error",
+			stub:        &httpmock.Stub{URL: "/open-apis/test/v1/items", Body: map[string]interface{}{"code": 230027, "msg": "user not authorized"}},
+			wantCat:     errs.CategoryAuthorization,
+			wantSubtype: errs.SubtypeUserUnauthorized,
+		},
+		{
+			name:    "gateway 502 carrying no code",
+			stub:    &httpmock.Stub{URL: "/open-apis/test/v1/items", Status: 502, Body: map[string]interface{}{"msg": "Bad Gateway"}},
+			wantCat: errs.CategoryNetwork,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ac, out, errOut, reg := newAPIPaginateTestHarness(t)
+			firstPageHasMoreStub(reg)
+			reg.Register(tc.stub)
+
+			err := apiPaginate(context.Background(), ac, apiPaginateRequest(),
+				output.FormatJSON, "", out, errOut, "lark-cli api GET",
+				client.PaginationOptions{PageLimit: 0, PageDelay: -1})
+
+			if err == nil {
+				t.Fatal("apiPaginate() error = nil, want the page-2 failure to reach the exit code")
+			}
+			if got := errs.CategoryOf(err); got != tc.wantCat {
+				t.Errorf("errs.CategoryOf(err) = %q, want %q", got, tc.wantCat)
+			}
+			if tc.wantSubtype != "" {
+				p, ok := errs.ProblemOf(err)
+				if !ok {
+					t.Fatalf("errs.ProblemOf(err) = _, false; want a typed problem; err = %T: %v", err, err)
+				}
+				if p.Subtype != tc.wantSubtype {
+					t.Errorf("subtype = %q, want %q", p.Subtype, tc.wantSubtype)
+				}
+			}
+			if tc.wantCause != nil && !errors.Is(err, tc.wantCause) {
+				t.Errorf("errors.Is(err, cause) = false; the cause did not survive the command layer; err = %v", err)
+			}
+			if got := out.String(); got != "" {
+				t.Fatalf("stdout bytes = %q, want empty on a failed pagination run", got)
+			}
+		})
+	}
+}

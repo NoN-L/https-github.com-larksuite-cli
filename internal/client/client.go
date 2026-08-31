@@ -374,6 +374,31 @@ func (c *APIClient) CallAPI(ctx context.Context, request RawApiRequest) (interfa
 	return result, nil
 }
 
+// callPage is CallAPI plus the raw response. CallAPI drops the
+// *larkcore.ApiResp, which is why the pagination loop could not tell a 4xx/5xx
+// page from a successful one — nothing below it reads the HTTP status.
+//
+// The parse-failure branch must classify by status, as HandleResponse does
+// (response.go), or --page-all exits 5 where plain `api` exits 4. It is
+// reachable: the SDK decodes only a body it believes is JSON, so a text/html
+// gateway page returns from DoAPI without an error, status intact, and only
+// ParseJSONResponse rejects it. A body claiming to be JSON fails inside DoAPI
+// instead, with no response to read a status from.
+func (c *APIClient) callPage(ctx context.Context, request RawApiRequest) (interface{}, *larkcore.ApiResp, error) {
+	resp, err := c.DoAPI(ctx, request)
+	if err != nil {
+		return nil, nil, err
+	}
+	result, parseErr := ParseJSONResponse(resp)
+	if parseErr != nil {
+		if resp.StatusCode >= 400 {
+			return nil, resp, httpStatusError(resp.StatusCode, resp.RawBody)
+		}
+		return nil, resp, WrapJSONResponseParseError(parseErr, resp.RawBody)
+	}
+	return result, resp, nil
+}
+
 // paginateLoop runs the core pagination loop. For each successful page (code == 0),
 // it calls onResult if non-nil. It always accumulates and returns all raw page results.
 func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opts PaginationOptions, onResult func(interface{}) error) ([]interface{}, error) {
@@ -383,6 +408,21 @@ func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opt
 	pageDelay := opts.PageDelay
 	if pageDelay == 0 {
 		pageDelay = 200
+	}
+
+	// This loop owns the CheckResponse call that classifies a later page's
+	// failure, so it resolves the identity that classification uses rather than
+	// trusting every caller to fill opts in. An empty identity is not neutral:
+	// errclass rewrites it to "user" (classify.go:317) and hands a bot the
+	// user-facing recovery text. The request carries the identity it was sent
+	// with, so prefer it over guessing; AsAuto means "not resolved yet" and is
+	// treated as unset at both steps.
+	identity := opts.Identity
+	if identity == "" || identity == core.AsAuto {
+		identity = request.As
+	}
+	if identity == "" || identity == core.AsAuto {
+		identity = core.AsUser
 	}
 
 	for {
@@ -396,7 +436,7 @@ func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opt
 		}
 
 		fmt.Fprintf(c.ErrOut, "[page %d] fetching...\n", page)
-		result, err := c.CallAPI(ctx, RawApiRequest{
+		result, resp, err := c.callPage(ctx, RawApiRequest{
 			Method:    request.Method,
 			URL:       request.URL,
 			Params:    params,
@@ -405,23 +445,68 @@ func (c *APIClient) paginateLoop(ctx context.Context, request RawApiRequest, opt
 			ExtraOpts: request.ExtraOpts,
 		})
 		if err != nil {
-			if page == 1 {
-				return nil, err
+			// Page 1 has nothing accumulated yet, so both paths return the same
+			// (nil, err); only the progress line differs. A later page must not
+			// fall through to the loop's `return allResults, nil` — that is what
+			// turned a mid-pagination failure into a successful partial result.
+			if page > 1 {
+				fmt.Fprintf(c.ErrOut, "[page %d] error, stopping pagination\n", page)
 			}
-			fmt.Fprintf(c.ErrOut, "[page %d] error, stopping pagination\n", page)
-			break
+			return allResults, err
 		}
 
-		if resultMap, ok := result.(map[string]interface{}); ok {
-			code, _ := util.ToFloat64(resultMap["code"])
+		resultMap, isPageObject := result.(map[string]interface{})
+		codeIsUsable := false
+		if isPageObject {
+			var code float64
+			code, codeIsUsable = util.ToFloat64(resultMap["code"])
 			if code != 0 {
-				allResults = append(allResults, result)
+				// Page 1 deliberately returns a nil error: the command layer's
+				// CheckResponse owns that case and dumps the raw response to
+				// stdout, a long-standing output contract. Do not collapse this
+				// branch into the one below — the two are not equivalent.
+				//
+				// The failing page is accumulated only here. On the later-page
+				// path it would be appended and then dropped: both callers
+				// (PaginateAll, StreamPages) return early on a non-nil error
+				// without reading the results slice.
 				if page == 1 {
-					return allResults, nil
+					return append(allResults, result), nil
 				}
 				fmt.Fprintf(c.ErrOut, "[page %d] API error (code=%.0f), stopping pagination\n", page, code)
-				break
+				return allResults, c.CheckResponse(result, identity)
 			}
+		}
+
+		// Order matters and mirrors HandleResponse (response.go): the business
+		// code wins wherever the body carries one, and the status classifies what
+		// it leaves behind. Checking status first would demote a 4xx that also
+		// carries a real code — 403 + 230027 would stop being an authorization
+		// error, and page 1 would skip the raw-response dump the command layer
+		// owns. Without the branch at all, a gateway 502 carries no code, the
+		// block above never fires, and the run ends as a success: #2477 again,
+		// through the failure most likely to happen mid-pagination.
+		if resp.StatusCode >= 400 {
+			if page > 1 {
+				fmt.Fprintf(c.ErrOut, "[page %d] HTTP %d, stopping pagination\n", page, resp.StatusCode)
+			}
+			return allResults, httpStatusError(resp.StatusCode, resp.RawBody)
+		}
+
+		// A later page exists only because the one before it advertised more data,
+		// so a page reporting nothing readable is not that continuation and
+		// finishing here would call a partial run complete. The test is
+		// decodability, not presence: ToFloat64 yields 0 for a real code 0 and
+		// for anything non-numeric alike, so the success check above cannot tell
+		// `"code": null` from success. A non-object page reaches this with no
+		// code to decode and the same condition catches it.
+		//
+		// Page 1 is exempt: nothing has been promised yet, and erroring on a
+		// code-less first response would change what plain `api` accepts.
+		if page > 1 && !codeIsUsable {
+			fmt.Fprintf(c.ErrOut, "[page %d] response carries no usable code, stopping pagination\n", page)
+			return allResults, errs.NewInternalError(errs.SubtypeInvalidResponse,
+				"page %d of a --page-all run returned no usable code field", page)
 		}
 
 		if onResult != nil {
@@ -482,6 +567,7 @@ func (c *APIClient) PaginateAll(ctx context.Context, request RawApiRequest, opts
 // and any network error. Use this for streaming formats (ndjson, table, csv).
 func (c *APIClient) StreamPages(ctx context.Context, request RawApiRequest, onItems func([]interface{}) error, opts PaginationOptions) (result interface{}, hasItems bool, err error) {
 	totalItems := 0
+	emittedPages := 0
 	results, loopErr := c.paginateLoop(ctx, request, opts, func(r interface{}) error {
 		resultMap, ok := r.(map[string]interface{})
 		if !ok {
@@ -499,17 +585,36 @@ func (c *APIClient) StreamPages(ctx context.Context, request RawApiRequest, onIt
 		if !ok {
 			return nil
 		}
-		totalItems += len(items)
+		// Counted only after onItems accepts them. onItems is what actually
+		// writes the page out, and it can refuse — counting first would let the
+		// failure summary claim items that never reached stdout, in precisely
+		// the run where the caller is relying on that number.
 		if err := onItems(items); err != nil {
 			return err
 		}
+		totalItems += len(items)
+		emittedPages++
 		hasItems = true
 		return nil
 	})
 	if loopErr != nil {
+		// Streaming formats have already written the pages that succeeded, so the
+		// exit code says the run is incomplete and this line says how far it got.
+		// Worded apart from the success summary so the two are never confused.
+		//
+		// emittedPages, not len(results): a page whose data carries no array
+		// field is fetched and accumulated but never offered to onItems, so it
+		// put nothing on stdout and must not be counted here.
+		if hasItems {
+			fmt.Fprintf(c.ErrOut, "[pagination] streamed %d pages, %d total items before the run failed\n", emittedPages, totalItems)
+		}
 		return nil, false, loopErr
 	}
 
+	// Deliberately still len(results): this line predates this change and reads
+	// as "the run traversed N pages", which is true. Switching it to
+	// emittedPages would alter established output outside the scope of the
+	// failure semantics being fixed here. Unifying the two is a separate call.
 	if hasItems {
 		fmt.Fprintf(c.ErrOut, "[pagination] streamed %d pages, %d total items\n", len(results), totalItems)
 	}
